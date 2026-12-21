@@ -1150,7 +1150,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				vh.Marker,
 				media.Payload,
 			)
-			if recoveryNeeded && shouldSendVideoPLI(lastVideoPLI, vh.Ssrc, time.Now()) {
+			if (recoveryNeeded || (e.direct != nil && e.direct.video.pli.Swap(false))) && shouldSendVideoPLI(lastVideoPLI, vh.Ssrc, time.Now()) {
 				packet, feedbackErr := videoRtcp.pictureLossIndication(vh.Ssrc)
 				if feedbackErr == nil {
 					_, feedbackErr = ch.Send(packet)
@@ -1426,6 +1426,7 @@ func videoRtpDurationSamples(duration time.Duration) uint32 {
 //
 // NOT VALIDATED: the video send media path is unproven.
 type videoSender struct {
+	orientation      atomic.Uint32
 	mu               sync.Mutex
 	pipe             *MediaPipeline
 	stream           *rtp.VideoRtpStream
@@ -1607,6 +1608,7 @@ func (vs *videoSender) protectAccessUnitLocked(au []byte, duration time.Duration
 	if idr {
 		mediaFrameInfo = rtp.VideoMediaFrameInfoIDR
 	}
+	mediaFrameInfo |= uint8(vs.orientation.Load())
 	packets := make([][]byte, 0, len(payloads))
 	for i, payload := range payloads {
 		header := vs.stream.NextPacket(i == len(payloads)-1, mediaFrameInfo)

@@ -83,3 +83,16 @@ See [the import notes](../../third_party/meowcaller/README.homestacks.md).
 Run tests in both Go modules. The in-memory media pair test uses the real
 MLow and RTP paths with a simulated relay. It cannot verify WhatsApp server
 routing, negotiation with phones or the deployed network.
+
+## Optional cameras
+
+Only the connector's opted-in 1:1 adapter calls EnableVideo. Direct advertises
+the decoder on video preaccept. AnswerVideo accepts remote video, PlaceVideo
+advertises H.264 and RunVideo starts after both audio legs connect. The
+existing Answer and Place methods keep their audio semantics. A peer upgrade
+authorizes reception. An outbound upgrade waits for peer acceptance. Muting
+clears the short picture queue. WhatsApp video state travels through ordinary
+UnknownCallEvent dispatch, checked against the call and device, without raw
+handler replacement. Authenticated video RTP carries clockwise quarter turns.
+PLIs toward WhatsApp use the next authenticated packet's SSRC and the existing
+loss-recovery rate limit. Real device negotiation still needs verification.

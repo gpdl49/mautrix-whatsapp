@@ -30,6 +30,7 @@ type client struct {
 	active   *call
 	closed   bool
 	stale    []byte
+	videoOK  bool
 }
 
 // New adds one ordinary event listener. Construction is safe before
@@ -81,6 +82,10 @@ func (l *client) reserve(incoming bool) (*call, error) {
 	c := &call{login: l, incoming: incoming, started: time.Now(), ctx: ctx, cancel: cancel,
 		ready: make(chan struct{}), ended: make(chan struct{}), done: make(chan struct{})}
 	c.direct = mc.NewDirect(ctx, l.wa, c.send, c.attach)
+	if l.videoOK {
+		c.controls = make(chan *events.UnknownCallEvent, 8)
+		c.direct.AdvertiseVideo()
+	}
 	l.active = c
 	return c, nil
 }
@@ -90,6 +95,9 @@ func directJID(j types.JID) bool {
 }
 
 func (l *client) Place(ctx context.Context, peer string) (out callmedia.OutgoingCall, err error) {
+	return l.place(ctx, peer, false)
+}
+func (l *client) place(ctx context.Context, peer string, video bool) (out callmedia.OutgoingCall, err error) {
 	jid, err := types.ParseJID(peer)
 	if err != nil || !directJID(jid) {
 		return nil, errors.New("wacall: expected a user JID")
@@ -105,7 +113,12 @@ func (l *client) Place(ctx context.Context, peer string) (out callmedia.Outgoing
 	setup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	defer context.AfterFunc(c.ctx, cancel)()
-	if err = c.direct.Place(setup, jid.ToNonAD().String()); err != nil {
+	place := c.direct.Place
+	if video && c.controls != nil {
+		place = c.direct.PlaceVideo
+		c.video = true
+	}
+	if err = place(setup, jid.ToNonAD().String()); err != nil {
 		l.log.Debug().Err(err).Msg("WhatsApp offer failed")
 		_ = c.end(context.Background(), "offer_failed", false)
 		if ctx.Err() != nil {
@@ -187,6 +200,13 @@ func (l *client) handle(evt any) {
 			_ = c.end(context.Background(), "offer_unavailable", false)
 		} else if c.ctx.Err() == nil {
 			fn(c)
+		}
+	case *events.UnknownCallEvent:
+		if bound && c.controls != nil && ev != nil && ev.Node != nil {
+			select {
+			case c.controls <- ev:
+			default:
+			}
 		}
 	case *events.CallAccept:
 		if bound && ev != nil {
