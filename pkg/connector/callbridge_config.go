@@ -47,7 +47,7 @@ func (c *Config) postProcessCalls() error {
 	}
 	cfg := &c.CallBridge
 	if cfg.VideoEncoders == 0 {
-		cfg.VideoEncoders = 2
+		cfg.VideoEncoders = 4
 	}
 	if cfg.VideoHeight == 0 {
 		cfg.VideoHeight = 480

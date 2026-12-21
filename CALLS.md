@@ -43,7 +43,7 @@ The network configuration has a master switch and separate opt-in for each login
 call_bridge:
     enabled: false
     video: false
-    video_encoders: 2
+    video_encoders: 4
     video_height: 480
     ring_timeout: 45s
     cleanup_retry_interval: 10m
@@ -85,10 +85,12 @@ room and `m.direct` setup and cleanup as audio. An audio call can gain a
 camera later. An incoming upgrade accepts the peer's camera. Sending
 requires a camera track from the Matrix user. Screen shares are ignored.
 
-H.264 passes through in both directions. Only VP8 from Matrix needs FFmpeg.
+Upright H.264 passes through in both directions. FFmpeg converts VP8 from
+Matrix, and turns WhatsApp pictures that a phone sends sideways, as phones
+usually do in portrait. A call can therefore use two encoders.
 `video_height` caps converted output at 480p or 720p. `video_encoders` limits
 concurrent conversions across all logins. Exhaustion or converter failure
-leaves audio and incoming video active. On Linux the first conversion attempt
+leaves audio and incoming video active, though possibly sideways. On Linux the first conversion attempt
 disables bridge core dumps for the process lifetime. Review the
 [codec decision, measurements and process isolation limits](pkg/callvideo/README.md)
 before enabling video.

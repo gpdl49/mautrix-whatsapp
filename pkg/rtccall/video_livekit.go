@@ -98,11 +98,7 @@ func (v cameras) publish(ctx context.Context, fromWA *callmedia.VideoStream) {
 			if pub.IsMuted() {
 				pub.SetMuted(false)
 			}
-			data := f.Data
-			if f.Orientation != 0 {
-				data = callvideo.WithOrientation(data, f.Orientation)
-			}
-			if err := track.WriteSample(media.Sample{Data: data, Duration: f.Duration}, nil); err != nil {
+			if err := track.WriteSample(media.Sample{Data: f.Data, Duration: f.Duration}, nil); err != nil {
 				needKey = true
 				fromWA.RequestKeyframe()
 				continue

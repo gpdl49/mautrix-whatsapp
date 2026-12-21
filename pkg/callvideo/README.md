@@ -1,8 +1,8 @@
 # 1:1 camera transport
 
 Enable only for opted-in calls. The bridge handles encoded frames. H.264
-travels as Annex-B access units in both directions. Only an Element VP8
-camera requires pixel decoding, in an FFmpeg subprocess. The bridge ignores
+travels as Annex-B access units in both directions. An Element VP8 camera
+and a rotated WhatsApp camera require pixel decoding, in an FFmpeg subprocess. The bridge ignores
 other camera codecs and screen shares. It never synthesizes camera input.
 
 ## Codec decision, December 2026
@@ -33,9 +33,18 @@ On a VP8 keyframe with new dimensions the worker replaces FFmpeg and
 writes a fresh IVF header. x264 emits baseline H.264 with in-band SPS/PPS
 on every IDR. The FLV output supplies frame boundaries without waiting for
 the next picture. H.264 passthrough preserves the sender's resolution and
-profile. The LiveKit Go SDK v2.20.1 lacks the orientation setter anticipated
-by upstream. We include H.264 display orientation SEI for rotated WhatsApp
-frames. A decoder that ignores SEI may display sideways video.
+profile.
+
+## Rotation
+
+Phones send the picture as the sensor sees it, plus a rotation in each RTP
+packet. The usual way to pass that on is the `urn:3gpp:video-orientation` RTP
+extension, but neither the LiveKit Go SDK v2.20.1 nor LiveKit 1.14.0
+negotiates it, and browsers ignore H.264 display orientation SEI. `Upright`
+therefore decodes, turns and re-encodes rotated pictures. It switches at a
+keyframe and passes upright pictures through untouched. If no encoder is
+available, the picture is shown sideways and retried later. The rotation in
+WhatsApp's video state messages is used only until a packet carries one.
 
 ## Operational limits
 
@@ -43,11 +52,15 @@ Three pictures per queue, at most 1 MiB each. Gaps and overflow discard
 dependent frames and request a keyframe. VP8 dimensions are bounded by
 1920×1080 in either orientation. Output fits within 854×480 by default,
 1280×720 optionally, preserving portrait layout. One single-threaded decoder,
-filter and encoder per conversion process with nice +10. A slow conversion
-or backlog drops the queue. Repeated overload stops the outgoing video.
-A 500 ms frame watchdog or cancellation kills the process. The process-wide
-limit defaults to two encoders. Failure or exhaustion leaves audio and
-WhatsApp-to-Matrix video available. Toggle the camera to retry.
+filter and encoder per conversion process with nice +10. When the encoder is
+behind, including while FFmpeg starts, pictures are dropped before it up to the
+next input keyframe. Its output keeps a complete reference chain, so it isn't
+restarted. Input keyframes force output keyframes. A watchdog kills the process
+after 3 s for the first picture and 1 s for later ones. Failures are retried
+with a growing delay, and six without a healthy stretch between them stop the
+outgoing camera until it's toggled. The process-wide limit defaults to four
+encoders, enough for two calls. Failure or exhaustion leaves audio and
+WhatsApp-to-Matrix video available.
 
 The runtime image needs nice and FFmpeg with VP8, scale, libx264, IVF and
 FLV. No new port, UDP route, token permission, device or image package was
@@ -114,6 +127,6 @@ encoding. Input generation, audio, Go bridge load and network are excluded.
 | 1280×720 → 480p | 0.57 | 107 | 9.9 | 12.2 |
 | 1280×720 → 720p | 0.64 | 115 | 11.4 | 13.6 |
 
-Start with a **2 CPU, 1 GiB** pod limit for two conversions and measure
+Start with a **2 CPU, 1 GiB** pod limit for every two conversions and measure
 on production-class amd64 hardware before raising quality or concurrency.
 This is a capacity recommendation. Native amd64 was unavailable locally.

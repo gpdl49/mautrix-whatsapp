@@ -7,6 +7,7 @@ import (
 
 	mc "github.com/purpshell/meowcaller"
 	"github.com/purpshell/meowcaller/signaling"
+	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 	"go.mau.fi/mautrix-whatsapp/pkg/callvideo"
@@ -27,11 +28,30 @@ type videoSink struct {
 	stream      *callmedia.VideoStream
 	h264        callvideo.H264
 	orientation uint8
+	perPacket   bool
 	muted       bool
 	last        time.Time
+	log         zerolog.Logger
 }
 
-func (s *videoSink) SetOrientation(n int) { s.mu.Lock(); s.orientation = uint8(n) & 3; s.mu.Unlock() }
+// SetOrientation takes the rotation sent with the picture itself. Once a phone
+// sends that, the one in its video state messages no longer counts: it's
+// optional there, and arrives separately from the pictures.
+func (s *videoSink) SetOrientation(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turn(uint8(n)&3, true)
+}
+
+func (s *videoSink) turn(n uint8, perPacket bool) {
+	if s.perPacket && !perPacket {
+		return
+	}
+	if s.orientation != n || s.perPacket != perPacket {
+		s.log.Info().Uint8("quarter_turns", n).Bool("per_packet", perPacket).Msg("WhatsApp camera rotation")
+	}
+	s.orientation, s.perPacket = n, perPacket
+}
 
 func (s *videoSink) Close() error { return nil }
 
@@ -57,7 +77,7 @@ func (s *videoSink) state(v mc.VideoState) {
 	switch v.Raw {
 	case signaling.VideoStateEnabled:
 		s.muted = false
-		s.orientation = uint8(v.Orientation) & 3
+		s.turn(uint8(v.Orientation)&3, false)
 		s.stream.RequestKeyframe()
 	case signaling.VideoStateDisabled, signaling.VideoStateStopped:
 		s.muted = true
@@ -73,7 +93,8 @@ func (c *call) RunVideo(ctx context.Context, fromWA, toWA *callmedia.VideoStream
 		return
 	}
 	raw := c.raw
-	sink := &videoSink{stream: fromWA}
+	log := c.login.log.With().Str("call_ref", callRef(c.ID())).Logger()
+	sink := &videoSink{stream: fromWA, log: log}
 	raw.ReceiveVideo(sink)
 	defer raw.ReceiveVideo(nil)
 	raw.OnVideoKeyframeRequest(toWA.RequestKeyframe)
@@ -93,11 +114,13 @@ func (c *call) RunVideo(ctx context.Context, fromWA, toWA *callmedia.VideoStream
 			if pending {
 				sending = raw.IsSendingVideo()
 				pending = false
+				log.Info().Bool("sending", sending).Msg("WhatsApp accepted the Matrix camera")
 			}
 		case signaling.VideoStateUpgradeReject, signaling.VideoStateUpgradeCancel:
 			if pending {
 				pending = false
 				declined = true
+				log.Info().Msg("WhatsApp declined the Matrix camera")
 			}
 		}
 	})
@@ -138,6 +161,7 @@ func (c *call) RunVideo(ctx context.Context, fromWA, toWA *callmedia.VideoStream
 				if !negotiated {
 					pending = raw.StartVideo() == nil
 					declined = !pending
+					log.Info().Bool("asked", pending).Msg("Asking WhatsApp to accept the Matrix camera")
 					continue
 				}
 				if raw.SetVideoEnabled(true) != nil {
@@ -145,6 +169,7 @@ func (c *call) RunVideo(ctx context.Context, fromWA, toWA *callmedia.VideoStream
 					continue
 				}
 				sending = true
+				log.Info().Msg("Sending the Matrix camera to WhatsApp")
 			}
 			if orientation != f.Orientation {
 				if c.direct.SetVideoOrientation(raw, int(f.Orientation)) == nil {
