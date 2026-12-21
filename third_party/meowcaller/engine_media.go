@@ -1118,9 +1118,6 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				orientation := vh.VideoExtension.DisplayOrientation()
 				if orientation != videoState.orientation {
 					videoState.orientation = orientation
-					if sink, ok := callVideoSink(call).(VideoOrientationSink); ok {
-						sink.SetOrientation(orientation)
-					}
 					log.Debug().
 						Int("orientation", orientation).
 						Uint8("media_frame_info", vh.VideoExtension.MediaFrameInfo).
@@ -1184,6 +1181,10 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					})
 				}
 				if sink := callVideoSink(call); sink != nil {
+					// homestacks: tell every sink, also one attached after the last change.
+					if o, ok := sink.(VideoOrientationSink); ok && videoState.orientation >= 0 {
+						o.SetOrientation(videoState.orientation)
+					}
 					if err := sink.WriteVideo(frame); err != nil {
 						log.Warn().Err(err).Uint32("ssrc", vh.Ssrc).Int("bytes", len(frame)).Msg("failed to write WhatsApp video frame to sink")
 					} else {

@@ -139,8 +139,8 @@ call_bridge:
     enabled: false
     # Experimental 1:1 cameras, including mid-call upgrades. See CALLS.md.
     video: false
-    # Process-wide VP8 encoder limit and output short edge (480 or 720).
-    video_encoders: 2
+    # Process-wide encoder limit (up to two per call) and output short edge (480 or 720).
+    video_encoders: 4
     video_height: 480
     # Each side has this long to set up and answer.
     ring_timeout: 45s

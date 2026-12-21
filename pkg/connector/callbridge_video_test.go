@@ -19,7 +19,7 @@ func (l cameraLeg) RunVideo(ctx context.Context, from, to *callmedia.VideoStream
 func TestVideoFailureIsIndependent(t *testing.T) {
 	var cfg Config
 	mustCall(t, cfg.postProcessCalls())
-	if cfg.CallBridge.Video || cfg.CallBridge.VideoHeight != 480 || cfg.CallBridge.VideoEncoders != 2 {
+	if cfg.CallBridge.Video || cfg.CallBridge.VideoHeight != 480 || cfg.CallBridge.VideoEncoders != 4 {
 		t.Fatal("bad defaults")
 	}
 	a, b := fakeLeg(), fakeLeg()

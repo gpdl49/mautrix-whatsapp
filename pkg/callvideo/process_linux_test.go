@@ -169,7 +169,7 @@ func TestEncoderWatchdog(t *testing.T) {
 	}
 	cmd := e.cmd
 	e.Close()
-	if err == nil || time.Since(before) > 2*time.Second || cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+	if err == nil || time.Since(before) > startTimeout+time.Second || cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 		t.Fatalf("expected watchdog kill of isolated child, got %v, %v", err, cmd.ProcessState)
 	}
 }

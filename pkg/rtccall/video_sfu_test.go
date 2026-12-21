@@ -3,6 +3,7 @@ package rtccall
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -112,6 +113,10 @@ rtc:
 			case f := <-toElement.Frames():
 				if f.Key {
 					verifyVideo(t, f.Data)
+					// The picture was sent a quarter turn off.
+					if w, h := videoSize(t, f.Data); w >= h {
+						t.Fatalf("Element got a sideways %dx%d picture", w, h)
+					}
 					gotElement = true
 				}
 			}
@@ -133,6 +138,20 @@ rtc:
 			}
 		}
 	}
+}
+
+func videoSize(t *testing.T, data []byte) (w, h int) {
+	t.Helper()
+	cmd := exec.Command("ffprobe", "-loglevel", "error", "-f", "h264", "-show_entries", "stream=width,height", "-of", "csv=p=0", "-")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fmt.Sscanf(string(out), "%d,%d", &w, &h); err != nil {
+		t.Fatal(err)
+	}
+	return
 }
 
 func verifyVideo(t *testing.T, data []byte) {

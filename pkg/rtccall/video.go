@@ -2,9 +2,11 @@ package rtccall
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
+	"go.mau.fi/mautrix-whatsapp/pkg/callvideo"
 )
 
 var _ callmedia.VideoRinger = (*Client)(nil)
@@ -50,12 +52,17 @@ func (l leg) RunVideo(ctx context.Context, fromMX, toMX *callmedia.VideoStream, 
 				}}
 				life, cancel := context.WithCancel(ctx)
 				done := make(chan struct{})
-				go v.worker(func() { v.publish(life, toMX) })
-				go func() {
-					defer close(done)
+				upright := callmedia.NewVideoStream()
+				go v.worker(func() { v.publish(life, upright) })
+				var encoders sync.WaitGroup
+				encoders.Go(func() {
+					v.worker(func() { callvideo.Upright(life, toMX, upright, opts, k.log) })
+				})
+				encoders.Go(func() {
 					v.worker(func() { v.receive(life, fromMX) })
-				}()
-				// Reap any encoder. The publisher can be waiting for an SDK
+				})
+				go func() { encoders.Wait(); close(done) }()
+				// Reap the encoders. The publisher can be waiting for an SDK
 				// signalling timeout and closes its own track when it returns.
 				stop = func() { cancel(); <-done }
 			}

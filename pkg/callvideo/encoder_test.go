@@ -96,26 +96,6 @@ func TestParameterRecovery(t *testing.T) {
 	}
 }
 
-func TestOrientationSEI(t *testing.T) {
-	var e Encoder
-	defer e.Close()
-	data, err := e.Encode(t.Context(), sample(t, "320x240")[0], callmedia.VideoOptions{MaxEncoders: 2, Height: 480})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		t.Skip("ffprobe unavailable")
-	}
-	for i, want := range []string{"-90", "-180", "90"} {
-		cmd := exec.Command("ffprobe", "-loglevel", "error", "-f", "h264", "-show_frames", "-show_entries", "frame_side_data=rotation", "-of", "default=nw=1", "-")
-		cmd.Stdin = bytes.NewReader(WithOrientation(data, uint8(i+1)))
-		info, err := cmd.Output()
-		if err != nil || !bytes.Contains(info, []byte("rotation="+want)) {
-			t.Fatalf("orientation %d %s %v", i+1, info, err)
-		}
-	}
-}
-
 func TestEncoderExhaustion(t *testing.T) {
 	opts := callmedia.VideoOptions{MaxEncoders: 1, Height: 480}
 	frames := sample(t, "320x240")
