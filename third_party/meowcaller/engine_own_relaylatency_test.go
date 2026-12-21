@@ -174,16 +174,24 @@ func TestEchoKeepsACrossRegionLatency(t *testing.T) {
 	}
 }
 
-func TestOutgoingCallSendsNoOwnRelayAnswer(t *testing.T) {
+func TestOutgoingCallReportsActualRelayOnce(t *testing.T) {
 	c := &Client{}
 	c.eng = newEngine(c)
 	eng := c.eng
 	eng.calls["CID"] = &engineCall{direction: CallDirectionOutgoing, from: peerJID(), creator: creatorJID(), relay: ownOffer()}
 	var sent int
-	eng.sendCallNode = func(context.Context, waBinary.Node) error { sent++; return nil }
+	eng.calls["CID"].relay.endpoints[0].isFNA = true
+	eng.sendCallNode = func(_ context.Context, node waBinary.Node) error {
+		if findChild(&node, "te").Attrs["relay_name"] != "prg1c01" {
+			t.Fatal("did not report outbound allocation")
+		}
+		sent++
+		return nil
+	}
 	eng.onRelayLatency(callerRelayLatency("vie1c01"))
-	if sent != 0 {
-		t.Fatalf("an outgoing call sent %d relaylatency answers, want none", sent)
+	eng.onRelayLatency(callerRelayLatency("vie1c01"))
+	if sent != 1 {
+		t.Fatalf("sent %d reports, want one", sent)
 	}
 }
 

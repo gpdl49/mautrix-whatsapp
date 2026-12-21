@@ -156,7 +156,7 @@ type engineCall struct {
 	inviteSelfDevice  groupCallDevice
 	invitePeerDevice  groupCallDevice
 
-	// ownRelayLatencySent: our relaylatency answer for this inbound 1:1 call went out.
+	// ownRelayLatencySent: our relaylatency answer for this 1:1 call went out.
 	ownRelayLatencySent bool
 	// acceptInFlight / acceptSent: the callee <accept> of this inbound 1:1 call
 	// is being sent / went out.
@@ -966,6 +966,7 @@ func (e *engine) markMediaFlowing(callID string, call *Call) {
 		m.mediaFlowing = true
 	}
 	e.mu.Unlock()
+	e.reportOutgoingRelay(callID, false)
 	e.announceInitialMuteState(callID, call)
 }
 
@@ -1010,6 +1011,7 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 // relay election): a 1:1 call reports the relay its own media joins, a group call
 // echoes the probes. It does not send the accept; Answer does.
 func (e *engine) onRelayLatency(ev *events.CallRelayLatency) {
+	e.reportOutgoingRelay(ev.CallID, true)
 	m := e.lookup(ev.CallID)
 	if m == nil || m.direction != CallDirectionIncoming {
 		return
@@ -1075,6 +1077,7 @@ func (e *engine) onPreAccept(ev *events.CallPreAccept) {
 		current.peerPreaccepted = true
 	}
 	e.mu.Unlock()
+	e.reportOutgoingRelay(ev.CallID, false)
 	e.announceInitialMuteState(ev.CallID, m.call)
 	e.c.log.Info().
 		Str("call_id", ev.CallID).
@@ -1971,11 +1974,15 @@ type ownRelayLatencyEntry struct {
 // getMediaRelayEndpoint rule maybeStartMedia uses) and describes it; ok is false
 // when there is no such relay or it has no IPv4 address.
 func ownRelayLatency(rd *relayData) (entry ownRelayLatencyEntry, ok bool) {
+	return relayLatencyFor(rd, true)
+}
+
+func relayLatencyFor(rd *relayData, inbound bool) (entry ownRelayLatencyEntry, ok bool) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/8896d130600a60dfae25a455e559e46c31358f24/src/voip/facade.rs#L2569-L2603 (caller side, applied to the callee)
 	if rd == nil {
 		return ownRelayLatencyEntry{}, false
 	}
-	ep := getMediaRelayEndpoint(rd, true)
+	ep := getMediaRelayEndpoint(rd, inbound)
 	if ep == nil || len(ep.addresses) == 0 {
 		return ownRelayLatencyEntry{}, false
 	}
@@ -1996,6 +2003,22 @@ func ownRelayLatency(rd *relayData) (entry ownRelayLatencyEntry, ok bool) {
 	}, true
 }
 
+// homestacks: #49. A caller also needs to advertise its actual relay.
+// Start the exchange on preaccept (including when the allocation arrives
+// later), so two endpoints running this library do not wait for each other.
+// Use #74's single truthful report instead of fabricating peer timings.
+func (e *engine) reportOutgoingRelay(id string, probe bool) {
+	e.mu.Lock()
+	m := e.calls[id]
+	if m == nil || m.group || m.direction != CallDirectionOutgoing || (!probe && !m.peerPreaccepted) {
+		e.mu.Unlock()
+		return
+	}
+	meta := types.BasicCallMeta{CallID: id, From: m.from, CallCreator: m.creator}
+	e.mu.Unlock()
+	e.answerWithOwnRelay(&events.CallRelayLatency{BasicCallMeta: meta})
+}
+
 // answerWithOwnRelay answers an inbound 1:1 call's first caller relaylatency with
 // one relaylatency for the relay our media joins; a failed send is retried on the
 // caller's next round. handled is false for a group call, which keeps the echo.
@@ -2007,11 +2030,11 @@ func (e *engine) answerWithOwnRelay(ev *events.CallRelayLatency) (handled bool) 
 		e.mu.Unlock()
 		return false
 	}
-	if m == nil || m.direction != CallDirectionIncoming || m.ownRelayLatencySent || m.relay == nil {
+	if m == nil || m.ownRelayLatencySent || m.relay == nil {
 		e.mu.Unlock()
 		return true
 	}
-	entry, ok := ownRelayLatency(m.relay)
+	entry, ok := relayLatencyFor(m.relay, m.direction == CallDirectionIncoming)
 	if ok {
 		m.ownRelayLatencySent = true
 	}
