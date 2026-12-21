@@ -55,3 +55,72 @@ func TestVideoFailureIsIndependent(t *testing.T) {
 	close(a.done)
 	receiveCall(t, done)
 }
+
+type videoCalls struct {
+	*fakeCalls
+	enabled, placedVideo, answeredVideo, rangVideo, initial bool
+}
+
+func (f *videoCalls) EnableVideo() { f.enabled = true }
+func (f *videoCalls) PlaceVideo(ctx context.Context, peer string) (callmedia.OutgoingCall, error) {
+	f.placedVideo = true
+	return f.Place(ctx, peer)
+}
+func (f *videoCalls) RingVideo(ctx context.Context, req callmedia.RingRequest, initial bool) (callmedia.MatrixCall, error) {
+	f.rangVideo, f.initial = true, initial
+	return videoRing{f.matrix}, nil
+}
+
+type videoRing struct{ *fakeRinging }
+
+func (r videoRing) WaitAnswered(ctx context.Context) (callmedia.Leg, error) {
+	l, err := r.fakeRinging.WaitAnswered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cameraLeg{l.(*fakeCallLeg), func(ctx context.Context, _, _ *callmedia.VideoStream, _ callmedia.VideoOptions) { <-ctx.Done() }}, nil
+}
+
+type videoOffer struct {
+	*fakeRinging
+	calls *videoCalls
+}
+
+func (o videoOffer) AnswerVideo(ctx context.Context) (callmedia.Leg, error) {
+	o.calls.answeredVideo = true
+	return o.Answer(ctx)
+}
+
+func TestVideoRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		enabled, incoming, video bool
+	}{
+		{"disabled", false, true, false},
+		{"incoming", true, true, true},
+		{"outgoing", true, false, true},
+		{"audio", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &videoCalls{fakeCalls: testCalls(t, testCallStore(t), "one")}
+			f.r.cfg.Video = tc.enabled
+			f.r.wa, f.r.mx = f, f
+			f.r.enableVideo()
+			if tc.incoming {
+				f.r.start("one", videoOffer{f.wa, f})
+			} else {
+				f.r.startDirect("one", nil, tc.video)
+			}
+			receiveCall(t, f.matrix.waiting)
+			close(f.matrix.answer)
+			receiveCall(t, f.wa.waiting)
+			close(f.wa.answer)
+			receiveCall(t, f.wa.leg.read)
+			close(f.wa.leg.done)
+			f.checkFinished(t)
+			if f.enabled != tc.enabled || f.rangVideo != tc.enabled || f.initial != tc.video || f.placedVideo != (tc.video && !tc.incoming) || f.answeredVideo != (tc.video && tc.incoming) {
+				t.Fatal("unexpected video negotiation")
+			}
+		})
+	}
+}

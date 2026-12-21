@@ -69,7 +69,7 @@ func (l *client) Close() {
 	}
 }
 
-func (l *client) reserve(incoming bool) (*call, error) {
+func (l *client) reserveCall(incoming, video bool) (*call, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || (incoming && l.incoming == nil) {
@@ -79,7 +79,7 @@ func (l *client) reserve(incoming bool) (*call, error) {
 		return nil, errors.New("wacall: login already busy")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &call{login: l, incoming: incoming, started: time.Now(), ctx: ctx, cancel: cancel,
+	c := &call{login: l, incoming: incoming, video: video, started: time.Now(), ctx: ctx, cancel: cancel,
 		ready: make(chan struct{}), ended: make(chan struct{}), done: make(chan struct{})}
 	c.direct = mc.NewDirect(ctx, l.wa, c.send, c.attach)
 	if l.videoOK {
@@ -105,7 +105,7 @@ func (l *client) place(ctx context.Context, peer string, video bool) (out callme
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	c, err := l.reserve(false)
+	c, err := l.reserveCall(false, video)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,6 @@ func (l *client) place(ctx context.Context, peer string, video bool) (out callme
 	place := c.direct.Place
 	if video && c.controls != nil {
 		place = c.direct.PlaceVideo
-		c.video = true
 	}
 	if err = place(setup, jid.ToNonAD().String()); err != nil {
 		l.log.Debug().Err(err).Msg("WhatsApp offer failed")
@@ -180,17 +179,15 @@ func (l *client) handle(evt any) {
 		if c != nil || !directJID(ev.From) || (!ev.Timestamp.IsZero() && time.Since(ev.Timestamp) >= 30*time.Second) {
 			return
 		}
-		c, _ = l.reserve(true)
+		c, _ = l.reserveCall(true, signaling.OfferHasVideo(ev.Data))
 		if c == nil {
 			return
 		}
-		video := signaling.OfferHasVideo(ev.Data)
 		l.mu.Lock()
 		if c.reason != "" {
 			l.mu.Unlock()
 			return
 		}
-		c.video = video
 		l.mu.Unlock()
 		c.direct.Offer(ev)
 		l.mu.Lock()

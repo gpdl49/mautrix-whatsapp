@@ -1,7 +1,7 @@
 // Package rtccall is the Matrix half of the homestacks call bridge. It joins a
 // room's MatrixRTC call as a WhatsApp contact's ghost, rings one user and
-// carries 16 kHz audio to and from them through a LiveKit SFU. It implements
-// [callmedia.MatrixCalls]; see CALLS.md for the whole.
+// carries 16 kHz audio and optional camera tracks through a LiveKit SFU.
+// See CALLS.md for the callmedia interfaces and configuration.
 //
 // # What current clients do
 //

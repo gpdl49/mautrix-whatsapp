@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	active   atomic.Int64
-	ErrLimit = errors.New("video encoder limit reached")
-	errFrame = errors.New("invalid video frame")
+	active        atomic.Int64
+	ErrLimit      = errors.New("video encoder limit reached")
+	errProtection = errors.New("could not protect bridge process")
+	errFrame      = errors.New("invalid video frame")
 )
 
 type dimensions struct{ w, h int }
@@ -83,7 +84,7 @@ func (e *Encoder) start(ctx context.Context, size dimensions, opt callmedia.Vide
 		e.reserved = true
 	}
 	if err := protectParent(); err != nil {
-		return fmt.Errorf("protect bridge process: %w", err)
+		return fmt.Errorf("%w: %w", errProtection, err)
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {

@@ -25,8 +25,9 @@ other camera codecs and screen shares. It never synthesizes camera input.
 No per-room codec override was found in the Matrix ringing flow. A client
 preference changes unrelated calls too. H.264-only forwarding would
 typically leave the WhatsApp user without the Matrix picture. Keep the
-optional VP8 converter for stock clients. These are source findings,
-not device interoperability tests.
+optional VP8 converter for stock clients. The local Element Web 1.12.38 test with headless
+Chromium confirmed VP8 publication and H.264 decoding on incoming and
+outgoing calls. Element X was checked from source only.
 
 On a VP8 keyframe with new dimensions the worker replaces FFmpeg and
 writes a fresh IVF header. x264 emits baseline H.264 with in-band SPS/PPS
@@ -51,8 +52,8 @@ WhatsApp-to-Matrix video available. Toggle the camera to retry.
 The runtime image needs nice and FFmpeg with VP8, scale, libx264, IVF and
 FLV. No new port, UDP route, token permission, device or image package was
 needed in the test image. The Matrix participant must be able to publish and
-subscribe to camera tracks. No browser, device or real WhatsApp call was
-used to verify video.
+subscribe to camera tracks. The tests use generated video and a fake
+WhatsApp endpoint. Real device negotiation still needs verification.
 
 ## Isolation
 
@@ -77,6 +78,25 @@ lib/pq v1.12.3 Driver.Open reparses the environment for new physical
 connections, including PGPASSWORD. Stronger isolation needs a worker with
 its own PID namespace and no shared credentials, plus separate network
 controls. A sidecar in the same pod would still share its network.
+
+## Local checks
+
+Run `go test -tags goolm -race ./pkg/{callmedia,callvideo,wacall,rtccall,connector}`
+and, in `third_party/meowcaller`, `go test -tags goolm -race ./...`. Install
+FFmpeg with libvpx, libx264 and ffprobe to run the sample tests. Set
+`VIDEO_TEST_SERVER` to the absolute path of a local LiveKit 1.14.0 binary
+for `TestLocalVideoSFU` inside a disposable container. It starts a development
+server on loopback port 19880, publishes synthetic H.264 and VP8 cameras,
+decodes both received streams and repeats the mute/unmute cycle. Run
+`TestProtectedMedia` and `TestEncoderWatchdog` in the Linux runtime image
+as UID 1337 with capabilities dropped. The local Apple container runtime
+did not apply the production RuntimeDefault seccomp profile.
+
+For the full connector path, follow the [local stack setup](../rtccall/testdata/e2e/README.md).
+Run `go test -race -tags goolm,rtccall_e2e -count=1 -run '^TestE2E(Video)?CallBridge$' ./pkg/connector`.
+A generated H.264 camera and audio tone stand in for WhatsApp. Chromium
+publishes from a canvas, reports its outgoing codec and counts decoded
+frames. FFmpeg verifies the returned keyframe at the fake WhatsApp leg.
 
 ## Measurements
 

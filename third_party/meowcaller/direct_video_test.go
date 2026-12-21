@@ -171,3 +171,16 @@ func TestDirectVideoRelay(t *testing.T) {
 		}
 	})
 }
+
+func TestDirectVideoAudioOnlyAnswer(t *testing.T) {
+	wa := whatsmeow.NewClient(&store.Device{LID: creatorJID()}, waLog.Noop)
+	d := NewDirect(t.Context(), wa, func(context.Context, waBinary.Node) error { return nil }, nil)
+	e := d.client.eng
+	c := &Call{eng: e, id: "out", peer: peerJID(), phase: CallPhaseCalling}
+	e.calls[c.id] = &engineCall{call: c, direction: CallDirectionOutgoing, localVideo: true, remoteVideo: true, from: peerJID(), peerLID: peerJID().String()}
+	defer d.Stop(c.id, "test")
+	d.Handle(&events.CallAccept{BasicCallMeta: types.BasicCallMeta{From: peerJID(), CallID: c.id}, Data: &waBinary.Node{Tag: "accept"}})
+	if c.IsVideo() {
+		t.Fatal("audio-only accept left camera negotiated")
+	}
+}

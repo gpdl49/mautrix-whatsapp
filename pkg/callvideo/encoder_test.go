@@ -2,13 +2,17 @@ package callvideo
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
-	"github.com/purpshell/meowcaller/rtp"
-	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/purpshell/meowcaller/rtp"
+	"github.com/rs/zerolog"
+	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 )
 
 func sample(t *testing.T, size string) [][]byte {
@@ -108,5 +112,27 @@ func TestOrientationSEI(t *testing.T) {
 		if err != nil || !bytes.Contains(info, []byte("rotation="+want)) {
 			t.Fatalf("orientation %d %s %v", i+1, info, err)
 		}
+	}
+}
+
+func TestEncoderExhaustion(t *testing.T) {
+	opts := callmedia.VideoOptions{MaxEncoders: 1, Height: 480}
+	frames := sample(t, "320x240")
+	var first Encoder
+	defer first.Close()
+	if _, err := first.Encode(t.Context(), frames[0], opts); err != nil {
+		t.Fatal(err)
+	}
+	src, dst := callmedia.NewVideoStream(), callmedia.NewVideoStream()
+	src.Push(callmedia.VideoFrame{Key: true, Data: frames[0]})
+	var logs bytes.Buffer
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ConvertVP8(ctx, src, dst, opts, zerolog.New(&logs))
+	if ctx.Err() != nil || len(dst.Frames()) != 1 || !(<-dst.Frames()).Off || !strings.Contains(logs.String(), "continuing with audio and incoming video") {
+		t.Fatal("second camera did not stop with a warning")
+	}
+	if _, err := first.Encode(t.Context(), frames[1], opts); err != nil {
+		t.Fatal("existing encoder interrupted", err)
 	}
 }

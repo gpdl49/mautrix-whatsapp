@@ -1151,6 +1151,11 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	var rekeyPeer func(string) error
 	answeringPeer := ev.From.String()
 	if current := e.calls[ev.CallID]; current != nil {
+		// An audio-only accept needs a new upgrade handshake before any
+		// camera data is sent, even when Direct originally offered video.
+		if e.direct != nil && current.localVideo && !signaling.OfferHasVideo(ev.Data) {
+			current.localVideo, current.remoteVideo = false, false
+		}
 		if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
 			current.invitePeerDevice = device
 		}

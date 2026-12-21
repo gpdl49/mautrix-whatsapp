@@ -131,3 +131,56 @@ func BenchmarkTwoCameras(b *testing.B) {
 		})
 	}
 }
+
+// Run this test binary in place of FFmpeg for the watchdog case. Only
+// hang if the child has the expected empty environment and low priority.
+func TestMain(m *testing.M) {
+	if strings.HasSuffix(os.Args[0], "/ffmpeg") {
+		priority, err := syscall.Getpriority(syscall.PRIO_PROCESS, 0)
+		// Linux getpriority returns 20 minus the nice value.
+		if err != nil || priority > 10 || len(os.Environ()) != 0 {
+			os.Exit(1)
+		}
+		time.Sleep(5 * time.Second)
+		os.Exit(2)
+	}
+	os.Exit(m.Run())
+}
+
+func TestEncoderWatchdog(t *testing.T) {
+	dir := t.TempDir()
+	// nice execs the encoder, so /proc/self would be nice itself.
+	real, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(real, dir+"/ffmpeg"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("BRIDGE_TEST_SENTINEL", "test")
+	var e Encoder
+	defer e.Close()
+	before := time.Now()
+	_, err = e.Encode(t.Context(), []byte{0x10, 0, 0, 0x9d, 1, 0x2a, 160, 0, 120, 0}, callmedia.VideoOptions{MaxEncoders: 2, Height: 480})
+	if e.cmd == nil {
+		t.Fatal(err)
+	}
+	cmd := e.cmd
+	e.Close()
+	if err == nil || time.Since(before) > 2*time.Second || cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("expected watchdog kill of isolated child, got %v, %v", err, cmd.ProcessState)
+	}
+}
+
+func TestProtectionFailure(t *testing.T) {
+	original := protectParent
+	defer func() { protectParent = original }()
+	protectParent = func() error { return syscall.EPERM }
+	var e Encoder
+	defer e.Close()
+	_, err := e.Encode(t.Context(), []byte{0x10, 0, 0, 0x9d, 1, 0x2a, 160, 0, 120, 0}, callmedia.VideoOptions{MaxEncoders: 2, Height: 480})
+	if !errors.Is(err, errProtection) || e.cmd != nil {
+		t.Fatal("unprotected encoder allowed")
+	}
+}

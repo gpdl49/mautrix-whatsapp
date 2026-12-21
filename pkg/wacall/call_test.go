@@ -37,7 +37,7 @@ func login(t *testing.T) *client {
 // before it transmits the offer or preaccept.
 func bind(t *testing.T, l *client, incoming bool) *call {
 	t.Helper()
-	c, err := l.reserve(incoming)
+	c, err := l.reserveCall(incoming, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestHookCoexistenceCloseFromDispatch(t *testing.T) {
 	if seen != 3 || !l.closed || c.EndReason() != "event_panic" {
 		t.Fatal(seen, c.EndReason())
 	}
-	if _, err := l.reserve(false); err == nil {
+	if _, err := l.reserveCall(false, false); err == nil {
 		t.Fatal("closed client not inert")
 	}
 }

@@ -1,6 +1,6 @@
-# Bridged WhatsApp voice calls (work in progress)
+# Bridged WhatsApp calls (work in progress)
 
-A homestacks fork feature. Audio-only 1:1 calls between WhatsApp and Element, in both directions.
+A homestacks fork feature. 1:1 calls between WhatsApp and Element in both directions, with optional video.
 
 ## Shape
 
@@ -13,7 +13,8 @@ WhatsApp ⇄ pkg/wacall ⇄ callmedia.Leg ⇄ pkg/connector/callbridge*.go ⇄ c
 |---|---|
 | `pkg/callmedia` | The interfaces between the parts. Change it only by agreement; everything else builds on it. |
 | `pkg/wacall` | WhatsApp side, on `third_party/meowcaller` through a `replace` in `go.mod`. |
-| `pkg/rtccall` | MatrixRTC side: token from the authoriser, call membership, ring, LiveKit audio. |
+| `pkg/rtccall` | MatrixRTC side: token from the authoriser, call membership, ring, LiveKit audio and camera tracks. |
+| `pkg/callvideo` | H.264 access units, orientation and optional VP8 conversion. |
 | `pkg/connector/callbridge*.go` | Call state machine, call rooms, config, `!wa` commands, WhatsApp/Matrix pairing. |
 
 ## Decisions
@@ -21,7 +22,7 @@ WhatsApp ⇄ pkg/wacall ⇄ callmedia.Leg ⇄ pkg/connector/callbridge*.go ⇄ c
 - **One private, unencrypted room per call, not the portal.** Portals are encrypted, so a call there
   would need per-participant media keys sent over Olm from a ghost, and ghosts have no crypto device.
   The room is invite-only, holds just the contact's ghost, the bot and the user, and is deleted after
-  the call. Audio is still encrypted in transit; our own SFU and this bridge can see it.
+  the call. Media is encrypted in transit. Our own SFU and this bridge can access it.
 - **Off unless a login opts in.** `call_bridge.enabled` defaults to false and `!wa call-bridge on`
   enables one login. For a login that has not opted in, nothing may be hooked into its WhatsApp
   client and its calls must behave exactly as before.
@@ -31,7 +32,7 @@ WhatsApp ⇄ pkg/wacall ⇄ callmedia.Leg ⇄ pkg/connector/callbridge*.go ⇄ c
   WhatsApp call once they have joined.
 - **Either side ending ends both.** No path may leave a WhatsApp call or a Matrix membership open,
   including a bridge restart.
-- One bridged call at a time per login. Audio only; video offers are answered as audio.
+- One bridged call at a time per login. Video offers are answered as audio by default.
 
 ## Connector and operations
 
@@ -40,6 +41,9 @@ The network configuration has a master switch and separate opt-in for each login
 ```yaml
 call_bridge:
     enabled: false
+    video: false
+    video_encoders: 2
+    video_height: 480
     ring_timeout: 45s
     cleanup_retry_interval: 10m
     authoriser_url: ""
@@ -70,6 +74,22 @@ auto-reply, including cooldown. A missed ring, phone answer or failure after the
 user joins does not send that text. Group handling is unchanged. Call summaries
 go to the DM. A random `call_id` ties together state changes and debug records for
 both network IDs.
+
+### Experimental 1:1 video
+
+With `call_bridge.video: true`, opted-in logins can answer video calls and
+use `!wa call-bridge video` in a DM. Both directions use the same temporary
+room and `m.direct` setup and cleanup as audio. An audio call can gain a
+camera later. An incoming upgrade accepts the peer's camera. Sending
+requires a camera track from the Matrix user. Screen shares are ignored.
+
+H.264 passes through in both directions. Only VP8 from Matrix needs FFmpeg.
+`video_height` caps converted output at 480p or 720p. `video_encoders` limits
+concurrent conversions across all logins. Exhaustion or converter failure
+leaves audio and incoming video active. On Linux the first conversion attempt
+disables bridge core dumps for the process lifetime. Review the
+[codec decision, measurements and process isolation limits](pkg/callvideo/README.md)
+before enabling video.
 
 ### Call room requirements
 

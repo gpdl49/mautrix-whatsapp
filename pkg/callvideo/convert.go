@@ -43,6 +43,9 @@ func ConvertVP8(ctx context.Context, src, dst *callmedia.VideoStream, opts callm
 			}
 			if err != nil {
 				switch {
+				case errors.Is(err, errProtection):
+					log.Warn().Msg("Could not disable bridge core dumps, refusing video conversion and continuing with audio and passthrough")
+					log.Debug().Err(err).Msg("Video process protection failed")
 				case errors.Is(err, ErrLimit):
 					log.Warn().Msg("Video encoder limit reached, continuing with audio and incoming video")
 				default:
