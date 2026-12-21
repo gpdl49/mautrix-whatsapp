@@ -137,6 +137,11 @@ call_bridge:
     # Allow per-login opt-in with !wa call-bridge on. This never opts anyone in.
     # False disables all logins, including ones that previously opted in.
     enabled: false
+    # Experimental 1:1 cameras, including mid-call upgrades. See CALLS.md.
+    video: false
+    # Process-wide VP8 encoder limit and output short edge (480 or 720).
+    video_encoders: 2
+    video_height: 480
     # Each side has this long to set up and answer.
     ring_timeout: 45s
     # Retry failed deletions after this interval. Live calls have no time limit.

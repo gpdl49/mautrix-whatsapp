@@ -101,6 +101,7 @@ func (wa *WhatsAppClient) attachCalls(ctx context.Context, factories callFactori
 		wa: calls, mx: mx, store: store, stale: pending, loggedIn: cli.IsLoggedIn,
 		open: view.openBridgeRoom, remove: wa.Main.removeBridgeRoom, notice: view.bridgeNotice, fallback: view.bridgeFallback,
 	}
+	run.enableVideo()
 	calls.OnIncoming(func(offer callmedia.IncomingCall) {
 		if callReplies.markCall(time.Now(), string(run.login), offer.ID()) {
 			run.start(offer.PeerJID(), offer)
