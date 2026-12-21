@@ -60,6 +60,11 @@ func (e *engine) maybeStartMedia(callID string) {
 		e.mu.Unlock()
 		return
 	}
+	// Do not open media (or signal readiness) before our audio accept.
+	if e.direct != nil && m.direction == CallDirectionIncoming && !m.acceptSent {
+		e.mu.Unlock()
+		return
+	}
 	if !m.group && m.relay == nil {
 		e.mu.Unlock()
 		return
@@ -101,6 +106,7 @@ func (e *engine) maybeStartMedia(callID string) {
 	}
 	e.c.log.Info().Str("call_id", callID).Msg("starting media")
 	go func() {
+		defer e.recoverMedia(callID)
 		defer clear(callKey)
 		err := e.runMedia(mctx, callID, call, callKey, selfLID, peerLID, rd, inbound)
 		if err != nil {
@@ -128,7 +134,7 @@ func (e *engine) terminateAfterMediaLoss(callID string, owner *engineCall) {
 	e.mu.Unlock()
 	e.c.log.Warn().Str("call_id", callID).Msg("media lost, ending call and telling the peer")
 	e.finishCall(callID, "media_lost")
-	if to.IsEmpty() || creator.IsEmpty() {
+	if e.direct != nil || to.IsEmpty() || creator.IsEmpty() {
 		return
 	}
 	term := signaling.BuildTerminate(&signaling.TerminateParams{CallID: callID, To: to, CallCreator: creator})
@@ -147,6 +153,9 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 	ep := getMediaRelayEndpoint(rd, inbound)
 	if ep == nil || len(ep.addresses) == 0 {
 		return nil, nil, fmt.Errorf("relay has no usable endpoint")
+	}
+	if d := e.direct; d != nil {
+		d.Stats.RelaySelected.Store(true)
 	}
 	addr := &net.UDPAddr{IP: net.ParseIP(ep.addresses[0].ipv4), Port: int(ep.addresses[0].port)}
 	log.Info().Str("relay_name", ep.relayName).Str("addr", addr.String()).Msg("connecting media transport to relay")
@@ -186,6 +195,9 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 		ch.Close()
 		return nil, nil, fmt.Errorf("allocate send: %w", err)
 	}
+	if d := e.direct; d != nil {
+		d.Stats.Allocated.Store(true)
+	}
 	log.Info().Int("bytes", len(allocate)).Msg("sent STUN allocate")
 	e.c.diag.Emit("stun", map[string]any{
 		"event": "allocate_sent", "bytes": len(allocate),
@@ -197,35 +209,9 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 
 // dialRelay opens the relay media DataChannel to addr, giving up after 12 s.
 func (e *engine) dialRelay(ctx context.Context, addr *net.UDPAddr) (*relay.RelayMediaChannel, error) {
-	type result struct {
-		ch  *relay.RelayMediaChannel
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		ch, err := relay.ConnectRelayMedia(addr, relay.WithLogger(e.c.log), relay.WithPacketConn(e.c.mediaPacketConn))
-		done <- result{ch, err}
-	}()
-	abandon := func() {
-		go func() {
-			if r := <-done; r.ch != nil {
-				r.ch.Close()
-			}
-		}()
-	}
-	select {
-	case r := <-done:
-		if r.err != nil {
-			return nil, fmt.Errorf("relay connect: %w", r.err)
-		}
-		return r.ch, nil
-	case <-time.After(12 * time.Second):
-		abandon()
-		return nil, fmt.Errorf("relay connect timed out (DTLS didn't complete)")
-	case <-ctx.Done():
-		abandon()
-		return nil, ctx.Err()
-	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	return relay.ConnectRelayMediaContext(ctx, addr, relay.WithLogger(e.c.log), relay.WithPacketConn(e.c.mediaPacketConn))
 }
 
 // migrateGroupRelay moves a group call's media to target: it dials the new
@@ -270,7 +256,10 @@ func (e *engine) migrateGroupRelay(ctx context.Context, callID string, link *rel
 // quiet returns instead of holding the call's relay connection open.
 func closeRelayWhenDone(ctx context.Context, ch io.Closer) (release func()) {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/59cb69003f2b08f104786cb2d36c94f59e792eaa/engine_media.go#L312
-	closeOnce := sync.OnceFunc(func() { _ = ch.Close() })
+	closeOnce := sync.OnceFunc(func() {
+		defer func() { _ = recover() }()
+		_ = ch.Close()
+	})
 	stop := context.AfterFunc(ctx, closeOnce)
 	return func() {
 		stop()
@@ -490,6 +479,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	audioMixer := newParticipantAudioMixer()
 	var audioSinkFramer participantAudioSinkFramer
 	go func() {
+		defer e.recoverMedia(callID)
 		ticker := time.NewTicker(time.Duration(participantAudioMixChunkSamples) * time.Second / SampleRate)
 		defer ticker.Stop()
 		playoutStarted := false
@@ -564,6 +554,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// Inbound calls are torn down by the caller within ~400ms if the relay bind never
 	// comes alive; check at 400ms and 900ms and say so explicitly.
 	go func() {
+		defer e.recoverMedia(callID)
 		for _, d := range []time.Duration{400 * time.Millisecond, 900 * time.Millisecond} {
 			select {
 			case <-ctx.Done():
@@ -582,6 +573,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// Binding-requests instead flip the relay into ICE-consent mode and the bridge never
 	// forms.
 	go func() {
+		defer e.recoverMedia(callID)
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		var tickCount uint64
@@ -678,6 +670,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// Player has real audio (nextFrame() == nil means send silence).
 	frameInterval := time.Duration(FrameSamples) * time.Second / SampleRate
 	go func() {
+		defer e.recoverMedia(callID)
 		silence := make([]float32, FrameSamples)
 		ticker := time.NewTicker(frameInterval)
 		defer ticker.Stop()
@@ -695,11 +688,14 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				}
 			}
 			payload, err := enc.Encode(frame)
-			if err != nil {
-				continue
+			var packet []byte
+			if err == nil {
+				packet, err = txPipe.ProtectAudio(payload)
 			}
-			packet, err := txPipe.ProtectAudio(payload)
 			if err != nil {
+				if e.direct != nil {
+					e.direct.Stats.SendFailures.Add(1)
+				}
 				continue
 			}
 			e.c.diag.Emit("media_out", map[string]any{
@@ -707,12 +703,19 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				"payload_len": len(payload), "packet_len": len(packet),
 			})
 			if _, err := ch.Send(packet); err != nil {
+				if d := e.direct; d != nil {
+					d.Stats.SendFailures.Add(1)
+					e.finishCall(callID, "send_failed")
+				}
 				return
+			}
+			if d := e.direct; d != nil {
+				d.Stats.AudioOut.Add(1)
 			}
 			if txCount++; txCount == 1 {
 				log.Info().Int("bytes", len(packet)).Msg("first RTP sent to relay, outbound media flowing")
 				e.c.diag.Emit("meta", map[string]any{"event": "first_rtp_sent", "call_id": callID, "bytes": len(packet)})
-				go e.markMediaFlowing(callID, call)
+				go func() { defer e.recoverMedia(callID); e.markMediaFlowing(callID, call) }()
 			}
 		}
 	}()
@@ -859,6 +862,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	// SR+SDES packets are required for the caller's video to start flowing to the
 	// answerer, and give the peer a target for PLI/FIR recovery feedback.
 	go func() {
+		defer e.recoverMedia(callID)
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
 		var sent uint64
@@ -955,6 +959,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			hasRosterGeneration = true
 		}
 		relayRx.Add(1)
+		if d := e.direct; d != nil {
+			d.Stats.RelayIn.Add(1)
+		}
 		rawPkt := buf[:n]
 		pkt, groupWrapped, groupValid := relay.UnwrapGroupForwardingPacket(rawPkt)
 		if !groupValid {
@@ -1022,6 +1029,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			continue
 		case relay.RelayPacketOther:
 			continue
+		}
+		if d := e.direct; d != nil {
+			d.Stats.RTPIn.Add(1)
 		}
 		if rtpSeen++; rtpSeen == 1 {
 			log.Info().Int("bytes", n).Msg("first RTP-classified packet from relay, relay is bridging the peer's media")
@@ -1208,11 +1218,17 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		}
 		audio, ok := audioReceivers.DecodeAudio(pkt)
 		if !ok {
+			if d := e.direct; d != nil {
+				d.Stats.DecodeFailures.Add(1)
+			}
 			if unprotectFail++; unprotectFail == 1 {
 				log.Warn().Uint32("ssrc", vh.Ssrc).Int("bytes", n).Msg("audio RTP did not match an authenticated active participant")
 			}
 			e.c.diag.Emit("srtp", map[string]any{"event": "unprotect_failed", "ssrc": vh.Ssrc, "bytes": n})
 			continue
+		}
+		if d := e.direct; d != nil && d.Stats.AudioIn.Add(1) == 1 {
+			d.Stats.FirstAudio.Store(time.Now().UnixMilli())
 		}
 		lateAudio.accept(vh.Ssrc, vh.SequenceNumber)
 		audioReception.Observe(audio.SSRC, vh.SequenceNumber, audio.Timestamp, uint64(time.Now().UnixMilli()), SampleRate)
@@ -1230,27 +1246,27 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 			"pcm_rms": rmsFloat32(audio.PCM), "participant_id": audio.ParticipantID,
 		})
 		mixedMode := groupMixing.Load()
-		playoutLocked := false
-		if !mixedMode {
-			audioPlayoutMu.Lock()
-			playoutLocked = true
-			mixedMode = groupMixing.Load()
-		}
-		if mixedMode {
-			audioMixer.Add(audio.ParticipantID, audio.PCM)
-		} else {
-			_, sink := callPlayerSink(call)
-			playoutStarted, playoutErr := audioPlayout.Push(audio.Timestamp, audio.PCM, sink)
-			if playoutErr != nil {
-				log.Warn().Err(playoutErr).Msg("failed to write timestamp-aligned WhatsApp audio")
+		func() {
+
+			if !mixedMode {
+				audioPlayoutMu.Lock()
+
+				defer audioPlayoutMu.Unlock()
+				mixedMode = groupMixing.Load()
 			}
-			if playoutStarted {
-				log.Info().Int("prefill_ms", audioPlayoutPrefillSamples*1000/SampleRate).Msg("started timestamp-aligned inbound audio playout")
+			if mixedMode {
+				audioMixer.Add(audio.ParticipantID, audio.PCM)
+			} else {
+				_, sink := callPlayerSink(call)
+				playoutStarted, playoutErr := audioPlayout.Push(audio.Timestamp, audio.PCM, sink)
+				if playoutErr != nil {
+					log.Warn().Err(playoutErr).Msg("failed to write timestamp-aligned WhatsApp audio")
+				}
+				if playoutStarted {
+					log.Info().Int("prefill_ms", audioPlayoutPrefillSamples*1000/SampleRate).Msg("started timestamp-aligned inbound audio playout")
+				}
 			}
-		}
-		if playoutLocked {
-			audioPlayoutMu.Unlock()
-		}
+		}()
 		if rtpIn++; rtpIn == 1 {
 			log.Info().Msg("first RTP decoded from relay, inbound audio flowing")
 			e.c.diag.Emit("meta", map[string]any{"event": "first_rtp_in", "call_id": callID})

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -136,6 +137,12 @@ func (c *RelayMediaChannel) Recv(buf []byte) (int, error) {
 // relay endpoint. Self-signed cert; server-cert verification skipped (media auth is
 // HBH SRTP, not DTLS). No vector — validated only against a live relay.
 func ConnectRelayMedia(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChannel, error) {
+	return ConnectRelayMediaContext(context.Background(), relayAddr, opts...)
+}
+
+// ConnectRelayMediaContext interrupts both DTLS and SCTP setup by closing
+// the transport. A caller timing out must not strand a dial goroutine.
+func ConnectRelayMediaContext(ctx context.Context, relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChannel, error) {
 	// NOT VALIDATED: no vector exists for the live transport; exercised only against a real relay.
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/41095d4e6ba4610e054e9ede3af1d5e88a83faee/src/voip/transport.rs#L136-L195
 	cfg := resolveConfig(opts)
@@ -158,6 +165,14 @@ func ConnectRelayMedia(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChann
 		return nil, &CallTransportError{Op: "connect", Err: fmt.Errorf("bind udp: %w", err)}
 	}
 	cleanup = append(cleanup, udp.Close)
+	stop := context.AfterFunc(ctx, func() { _ = udp.Close() })
+	defer stop()
+	defer func() {
+		if r := recover(); r != nil {
+			_ = udp.Close()
+			panic(r)
+		}
+	}()
 	lg.Debug().Str("local_addr", udp.LocalAddr().String()).Msg("relay udp socket bound")
 
 	// 2. DTLS client (self-signed cert; skip server-cert verification).
@@ -173,6 +188,9 @@ func ConnectRelayMedia(relayAddr *net.UDPAddr, opts ...Option) (*RelayMediaChann
 		return fail(fmt.Errorf("dtls handshake: %w", err))
 	}
 	cleanup = append(cleanup, dtlsConn.Close)
+	if err = dtlsConn.HandshakeContext(ctx); err != nil {
+		return fail(fmt.Errorf("dtls handshake: %w", err))
+	}
 	lg.Debug().Msg("relay dtls handshake complete")
 
 	// 3. SCTP association over the DTLS conn.

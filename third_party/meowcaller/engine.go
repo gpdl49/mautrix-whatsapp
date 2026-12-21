@@ -32,7 +32,8 @@ import (
 // sink). This is where the orchestration formerly hand-rolled in examples/cli has been
 // lifted to; Client and Call are the public face over it.
 type engine struct {
-	c *Client
+	direct *Direct
+	c      *Client
 
 	mu              sync.Mutex
 	calls           map[string]*engineCall // keyed by call-id
@@ -610,7 +611,12 @@ func (e *engine) placeCall(ctx context.Context, target string, opts CallOptions)
 		"call_key_hex": hex.EncodeToString(callKey[:]),
 	})
 
-	if err := cli.DangerousInternals().SendNode(ctx, offer); err != nil {
+	if d := e.direct; d != nil && !d.attach(call, Route{ID: callID, To: peerLID, Creator: self, Devices: devices}) {
+		e.finishCall(callID, "cancelled")
+		return nil, context.Canceled
+	}
+	if err := e.transmitCallNode(ctx, offer); err != nil {
+		e.finishCall(callID, "offer_failed")
 		return nil, fmt.Errorf("send offer: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Bool("video", opts.Video).Msg("offer sent; media starts when the relay endpoint arrives")
@@ -663,11 +669,19 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 		return
 	}
 
-	callKey, err := decryptInboundCallKey(context.Background(), e.c.wa, ev)
+	ctx := context.Background()
+	if e.direct != nil {
+		ctx = e.direct.ctx
+	}
+	callKey, err := decryptInboundCallKey(ctx, e.c.wa, ev)
 	if err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("decrypt callKey failed")
 		return
 	}
+	e.registerIncoming(ev, callKey)
+}
+
+func (e *engine) registerIncoming(ev *events.CallOffer, callKey []byte) {
 	e.c.log.Info().Int("key_bytes", len(callKey)).Str("call_id", ev.CallID).Msg("decrypted inbound callKey")
 	e.c.diag.Emit("keying", map[string]any{
 		"call_id": ev.CallID, "direction": "in", "from": ev.From.String(),
@@ -690,11 +704,11 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 	m.callKey = callKey
 	m.selfLID = e.c.wa.Store.GetLID().String()
 	m.peerLID = peer.String()
-	m.creator = ev.CallCreator
+	m.creator = peer
 	m.from = ev.From
 	m.direction = CallDirectionIncoming
 	// A <video> child marks a call that starts with both video directions enabled.
-	isVideo := signaling.OfferHasVideo(ev.Data)
+	isVideo := e.direct == nil && signaling.OfferHasVideo(ev.Data)
 	m.localVideo = isVideo
 	m.remoteVideo = isVideo
 	m.inviteSelfDevice = groupCallDevice{
@@ -716,11 +730,15 @@ func (e *engine) onOffer(ev *events.CallOffer) {
 		e.c.log.Info().Str("call_id", ev.CallID).Msg("inbound call advertises video")
 	}
 
+	if d := e.direct; d != nil && !d.attach(call, Route{ID: ev.CallID, To: ev.From, Creator: peer}) {
+		e.finishCall(ev.CallID, "cancelled")
+		return
+	}
 	// Preaccept eagerly: it is a preparation step, done independently of the later
 	// Answer/Reject decision. It keeps the offer alive and joins the relay election while
 	// the integrator decides — even a call the user goes on to decline has usually already
 	// been preaccepted.
-	if err := e.sendPreaccept(ev.CallID, ev.From, ev.CallCreator, isVideo); err != nil {
+	if err := e.sendPreaccept(ev.CallID, ev.From, peer, isVideo); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("preaccept failed")
 	}
 
@@ -787,7 +805,7 @@ func (e *engine) sendPreaccept(callID string, to, creator types.JID, video bool)
 		[]string{"16000"},
 		video,
 	)
-	if err := e.c.wa.DangerousInternals().SendNode(context.Background(), pre); err != nil {
+	if err := e.transmitCallNode(context.Background(), pre); err != nil {
 		return fmt.Errorf("send preaccept: %w", err)
 	}
 	e.c.log.Info().Str("call_id", callID).Msg("preaccepted (preparation; awaiting Answer/Reject)")
@@ -832,6 +850,20 @@ func (e *engine) answer(c *Call) error {
 // It reports false, nil when the accept already went out, and an error while another
 // send of it is in flight.
 func (e *engine) sendAccept(callID string) (bool, error) {
+	return e.sendAcceptContext(context.Background(), callID)
+}
+
+// AnswerAudio accepts a direct audio call with a setup deadline.
+func (c *Call) AnswerAudio(ctx context.Context) error {
+	sent, err := c.eng.sendAcceptContext(ctx, c.id)
+	if sent {
+		c.setPhase(CallPhaseConnecting)
+		c.eng.maybeStartMedia(c.id)
+	}
+	return err
+}
+
+func (e *engine) sendAcceptContext(ctx context.Context, callID string) (bool, error) {
 	e.mu.Lock()
 	m := e.calls[callID]
 	if m == nil {
@@ -858,7 +890,7 @@ func (e *engine) sendAccept(callID string) (bool, error) {
 		Video:      isVideo,
 	})
 	accept.Attrs["id"] = e.nextCallNodeID()
-	err := e.transmitCallNode(context.Background(), accept)
+	err := e.transmitCallNode(ctx, accept)
 	e.mu.Lock()
 	if cur := e.calls[callID]; cur != nil {
 		cur.acceptInFlight = false
@@ -986,9 +1018,11 @@ func (e *engine) onRelay(callID string, data *waBinary.Node) {
 		e.mu.Unlock()
 		return
 	}
-	m.relay = rd
+	if e.direct == nil || (!m.started && !m.ownRelayLatencySent) {
+		m.relay = rd
+	}
 	if !rd.peerJID.IsEmpty() {
-		peerLID = rd.peerJID.String()
+		peerLID = preferQualifiedPeer(m.peerLID, rd.peerJID)
 		if peerLID != m.peerLID {
 			m.peerLID = peerLID
 			rekeyPeer = m.rekeyPeer
@@ -1339,15 +1373,17 @@ func (e *engine) onCallAck(ack *waBinary.Node) {
 		e.finishCall(callID, "server:"+errCode)
 		return
 	}
-	groupUpdate, isGroup, groupErr := signaling.ParseInitialGroupCallAck(ack)
-	if groupErr != nil {
-		e.c.log.Warn().Err(groupErr).Msg("parse initial group call ack failed")
-		return
-	}
-	if isGroup {
-		// Source of truth: https://github.com/purpshell/meowcaller/blob/7cb6045001dafd2514f53e85cd8c3e419c13adbe/datasheets/voip-initial-group-call.md#L27-L33
-		e.applyGroupUpdate(groupCallUpdateFromSignaling(*groupUpdate))
-		return
+	if e.direct == nil {
+		groupUpdate, isGroup, groupErr := signaling.ParseInitialGroupCallAck(ack)
+		if groupErr != nil {
+			e.c.log.Warn().Err(groupErr).Msg("parse initial group call ack failed")
+			return
+		}
+		if isGroup {
+			// Source of truth: https://github.com/purpshell/meowcaller/blob/7cb6045001dafd2514f53e85cd8c3e419c13adbe/datasheets/voip-initial-group-call.md#L27-L33
+			e.applyGroupUpdate(groupCallUpdateFromSignaling(*groupUpdate))
+			return
+		}
 	}
 	r := findRelay(ack)
 	if r == nil {
@@ -1934,7 +1970,7 @@ func parseIndexedTokens(node *waBinary.Node, tag string) [][]byte {
 				id = n
 			}
 		}
-		if id >= maxRelayTokens {
+		if id < 0 || id >= maxRelayTokens {
 			continue
 		}
 		for len(tokens) <= id {
@@ -2061,6 +2097,9 @@ func (e *engine) answerWithOwnRelay(ev *events.CallRelayLatency) (handled bool) 
 		}
 		e.mu.Unlock()
 		return true
+	}
+	if e.direct != nil {
+		e.direct.Stats.Reported.Store(true)
 	}
 	e.c.log.Info().Str("call_id", ev.CallID).Str("relay_name", entry.relayName).
 		Uint32("latency_ms", entry.latencyMs).Bool("cross_region", entry.crossRegion).
