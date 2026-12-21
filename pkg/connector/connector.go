@@ -49,8 +49,9 @@ import (
 )
 
 type WhatsAppConnector struct {
-	callDB     *callBridgeStore // homestacks: call bridge
-	callGroups *callGroupStore  // homestacks: group calls
+	callDB         *callBridgeStore // homestacks: call bridge
+	callDirectLock sync.Mutex       // homestacks: call bridge, guards m.direct updates
+	callGroups     *callGroupStore  // homestacks: group calls
 
 	Bridge      *bridgev2.Bridge
 	Config      Config

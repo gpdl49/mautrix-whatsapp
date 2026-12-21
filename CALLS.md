@@ -49,9 +49,9 @@ call_bridge:
 Setting `enabled` to true permits opt-in. It never enrolls a login. False disables
 even previously opted-in logins on startup. Their preferences survive. This differs
 from `call_auto_reply.enabled`, which supplies a default for every login. The optional
-authoriser override takes an HTTPS URL. The parent integration supplies the two
-adapter constructors in `callbridge_login.go`. An absent adapter leaves the existing
-WhatsApp offer handling in place.
+authoriser override takes an HTTPS URL, which is also published to clients, so Element must be
+able to reach it. The two adapters are constructed in `callbridge_login.go`. An absent
+adapter leaves the existing WhatsApp offer handling in place.
 
 Use `!wa call-bridge [login ID] on|off|show` in the bot DM or a portal. The optional
 login ID accepts a leading plus. Without it the portal receiver or sole login wins.
@@ -82,6 +82,10 @@ level override omits `users`, preserving the default creator grant on older
 rooms and respecting the v12 ban on explicit creator entries. Both RTC membership
 event types are writable at level zero.
 
+The room is listed in the user's `m.direct` for as long as the call lasts. Without
+that, Element announces a "Group call" instead of an incoming voice call. It needs
+`matrix.sync_direct_chat_list`, and a failure there never stops a call.
+
 In mautrix-go v0.34.0, `ASIntent.CreateRoom` injects encryption when
 `encryption.default` is true. These rooms use the underlying bot client and leave
 portal encryption untouched. Synapse can independently force encryption for
@@ -107,6 +111,12 @@ members and pending invites, then leaves last. This empties the room without a
 Synapse admin token. Server history retention still applies. Failed cleanup retries
 every `cleanup_retry_interval` and at restart. A crash or lost response between
 server-side room creation and recording the returned ID can still strand a room.
+
+## Testing
+
+`TestE2ECallBridge` in `pkg/connector` runs calls both ways through the real connector,
+room handling and MatrixRTC code to Element Web, with a made-up WhatsApp leg. It uses the
+same local stack, variables and build tag as the tests in `pkg/rtccall/testdata/e2e`.
 
 ## Group calls
 
@@ -141,6 +151,9 @@ others in the portal use the bridge. One ghost per person would show who is spea
 but needs a LiveKit connection and call membership for each, and changes to them as
 people come and go. `callmedia.GroupLeg.Participants` already gives stable IDs, and
 the engine decodes each person separately, so a later optional interface can add it.
+
+Unlike a 1:1 call room, this one is not added to the user's direct chats, so Element
+announces it as a group call.
 
 Notices go to the owner's management room, because the portal can have other readers.
 
