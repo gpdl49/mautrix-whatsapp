@@ -11,10 +11,12 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
+	"go.mau.fi/mautrix-whatsapp/pkg/rtccall"
 	"go.mau.fi/mautrix-whatsapp/pkg/wacall"
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
 )
@@ -25,7 +27,11 @@ func newWhatsAppCalls(client *whatsmeow.Client, log zerolog.Logger) callmedia.Wh
 }
 
 func newMatrixCalls(wc *WhatsAppConnector, log zerolog.Logger) callmedia.MatrixCalls {
-	return nil
+	mx, ok := wc.Bridge.Matrix.(*matrix.Connector)
+	if !ok {
+		return nil
+	}
+	return rtccall.New(rtccall.Config{Intent: mx.AS.Intent, AuthoriserURL: wc.Config.CallBridge.AuthoriserURL, Log: log})
 }
 
 type callBridgeBinding struct {
