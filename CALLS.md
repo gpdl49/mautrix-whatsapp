@@ -117,6 +117,7 @@ server-side room creation and recording the returned ID can still strand a room.
 `TestE2ECallBridge` in `pkg/connector` runs calls both ways through the real connector,
 room handling and MatrixRTC code to Element Web, with a made-up WhatsApp leg. It uses the
 same local stack, variables and build tag as the tests in `pkg/rtccall/testdata/e2e`.
+`TestE2EGroupCall` does the same for group calls, with one tone for the mixed audio.
 
 ## Group calls
 
@@ -194,7 +195,7 @@ keyframe requests and LiveKit track, but its interface needs a participant ID.
 
 ### Unproven against WhatsApp
 
-Tested only with a simulated service and relay. A live test should establish:
+The WhatsApp side is tested only with a simulated service and relay. A live test should establish:
 
 - whether these logins get real offers or only announcements;
 - whether WhatsApp accepts our typed acknowledgement followed by whatsmeow's generic one;
