@@ -2097,6 +2097,21 @@ func getMediaRelayEndpoint(rd *relayData, inbound bool) *relayEndpoint {
 				return e
 			}
 		}
+		// homestacks: #40/#42. Without FNA, prefer the closest measured
+		// caller relay we can actually allocate on. Token index 0 is valid.
+		var best *relayEndpoint
+		for i := range rd.endpoints {
+			ep := &rd.endpoints[i]
+			if ep.authTokenID != 0 || ep.c2rRTTMs == 0 || int(ep.tokenID) >= len(rd.relayTokens) || len(rd.relayTokens[ep.tokenID]) == 0 {
+				continue
+			}
+			if best == nil || ep.c2rRTTMs < best.c2rRTTMs {
+				best = ep
+			}
+		}
+		if best != nil {
+			return best
+		}
 	}
 	for i := range rd.endpoints {
 		if e := &rd.endpoints[i]; !e.isFNA && e.authTokenID != 0 {
