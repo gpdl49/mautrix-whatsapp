@@ -1,3 +1,5 @@
+//lint:file-ignore SA1019 Call signalling is only reachable through DangerousInternals.
+
 // Package wacall adapts one whatsmeow login to the callmedia audio contract.
 package wacall
 
@@ -11,11 +13,12 @@ import (
 	mc "github.com/purpshell/meowcaller"
 	"github.com/purpshell/meowcaller/signaling"
 	"github.com/rs/zerolog"
-	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 	"go.mau.fi/whatsmeow"
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+
+	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 )
 
 type client struct {

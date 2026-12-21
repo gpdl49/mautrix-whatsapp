@@ -92,11 +92,11 @@ func (wa *WhatsAppClient) attachCalls(ctx context.Context, factories callFactori
 	log := br.Log.With().Str("component", "call_bridge").Logger()
 	mx := factories.matrix(wa.Main, log)
 	if mx == nil {
-		return errors.New("Matrix calls unavailable")
+		return errors.New("no Matrix call adapter")
 	}
 	calls := factories.whatsapp(cli, log)
 	if calls == nil {
-		return errors.New("WhatsApp calls unavailable")
+		return errors.New("no WhatsApp call adapter")
 	}
 	// Logout clears wa.Client. Keep this connection's immutable references
 	// for the worker, including the existing auto-reply implementation.
