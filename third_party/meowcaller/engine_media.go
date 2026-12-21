@@ -824,6 +824,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	var audioReception rtp.RtcpReceptionStatsSet
 	var videoReception rtp.RtcpReceptionStatsSet
 	if groupMode.Load() {
+		e.syncGroupReceivers(callID)
 		e.mu.Lock()
 		current := e.calls[callID]
 		var update *groupCallUpdate

@@ -3,6 +3,7 @@ package meowcaller
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/purpshell/meowcaller/rtp"
@@ -16,6 +17,7 @@ type groupRelayAllocateState struct {
 	transactionID uint32
 	hasGroup      bool
 	hbhFECSSRCs   [2]uint32
+	pids          []uint32 // subscribed in the current allocate
 }
 
 func newGroupRelayAllocateStateWithHBHFEC(
@@ -62,7 +64,10 @@ func (s *groupRelayAllocateState) ApplyWithSubscriptions(
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.hasGroup && relayUpdate.TransactionID <= s.transactionID {
+	// People come and go without the relay allocation changing, and the relay
+	// only forwards the participants the allocate names.
+	if s.hasGroup && (relayUpdate.TransactionID < s.transactionID ||
+		relayUpdate.TransactionID == s.transactionID && slices.Equal(s.pids, participantPIDs)) {
 		return false, nil
 	}
 	if endpoint == nil || endpoint.relayName == "" || len(endpoint.addresses) == 0 ||
@@ -111,6 +116,7 @@ func (s *groupRelayAllocateState) ApplyWithSubscriptions(
 	s.key = append(s.key[:0], relayUpdate.Key...)
 	s.transactionID = relayUpdate.TransactionID
 	s.hasGroup = true
+	s.pids = slices.Clone(participantPIDs)
 	return true, nil
 }
 
