@@ -47,7 +47,6 @@ func (wa *WhatsAppConnector) LoadUserLogin(ctx context.Context, login *bridgev2.
 	w := &WhatsAppClient{
 		Main:      wa,
 		UserLogin: login,
-		MC:        noopMCInstance,
 
 		historySyncWakeup:         make(chan struct{}, 1),
 		historySyncQueued:         exsync.NewMap[types.JID, time.Time](),
@@ -107,13 +106,16 @@ type resyncQueueItem struct {
 }
 
 type WhatsAppClient struct {
+	calls callBridgeBinding // homestacks: per-login call bridge
+
 	Main      *WhatsAppConnector
 	UserLogin *bridgev2.UserLogin
 	Client    *whatsmeow.Client
 	Device    *store.Device
 	JID       types.JID
 	LID       types.JID
-	MC        mClient
+	mc        atomic.Pointer[mClient]
+	mcLock    sync.Mutex
 
 	historySyncWakeup  chan struct{}
 	historySyncQueued  *exsync.Map[types.JID, time.Time]
@@ -131,17 +133,25 @@ type WhatsAppClient struct {
 	lastPresence       types.Presence
 	blocklistLock      sync.Mutex
 
+	historySyncPortalLock sync.Mutex
+	historySyncPortalGen  uint64
+	historySyncPassGen    uint64
+
 	disableNewsletter bool
 
 	appStateRecoveryLock      sync.Mutex
 	appStateFullSyncAttempted map[appstate.WAPatchName]time.Time
+	appStateResetSent         atomic.Bool
 
 	wasaResyncLock         sync.Mutex
 	museProfileLock        sync.Mutex
 	lastMuseProfileRequest time.Time
 
-	onDemandHistorySyncLock     sync.Mutex
-	onDemandHistorySyncRequests map[types.JID]onDemandHistorySyncRequest
+	onDemandHistorySyncLock          sync.Mutex
+	onDemandHistorySyncRequests      map[types.JID]onDemandHistorySyncRequest
+	onDemandHistorySyncFailures      int
+	onDemandHistorySyncFirstFailure  time.Time
+	onDemandHistorySyncDisabledUntil time.Time
 
 	previousOwnLIDs     *exsync.Set[types.JID]
 	previousOwnLIDsLock sync.Mutex
@@ -263,11 +273,14 @@ func (wa *WhatsAppClient) connect(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	wa.connectCalls(ctx, bridgeFactories) // homestacks: opt-in call bridge
 	wa.initMC()
 	wa.startLoops()
 	wa.Client.BackgroundEventCtx = wa.UserLogin.Log.WithContext(wa.Main.Bridge.BackgroundCtx)
 	zerolog.Ctx(ctx).Debug().Msg("Connecting to WhatsApp")
 	if err := wa.Client.ConnectContext(ctx); err != nil {
+		wa.disconnectCalls() // homestacks: call bridge
+		wa.closeMC()
 		wa.callStopLoops()
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to connect to WhatsApp")
 		state := status.BridgeState{
@@ -422,6 +435,8 @@ func (wa *WhatsAppClient) callStopLoops() {
 }
 
 func (wa *WhatsAppClient) Disconnect() {
+	wa.disconnectCalls() // homestacks: call bridge
+	wa.closeMC()
 	wa.callStopLoops()
 	if cli := wa.Client; cli != nil {
 		cli.Disconnect()
@@ -429,6 +444,7 @@ func (wa *WhatsAppClient) Disconnect() {
 }
 
 func (wa *WhatsAppClient) LogoutRemote(ctx context.Context) {
+	wa.disconnectCalls() // homestacks: call bridge
 	if cli := wa.Client; cli != nil {
 		err := cli.Logout(ctx)
 		if err != nil {
@@ -498,7 +514,7 @@ func (wa *WhatsAppClient) HandleMatrixViewingChat(ctx context.Context, msg *brid
 	}
 
 	if msg.Portal != nil && msg.Portal.ID == waid.MakePortalID(types.MuseJID) {
-		go wa.requestMuseProfile(ctx)
+		go wa.requestMuseProfile(context.WithoutCancel(ctx))
 	}
 
 	if msg.Portal == nil || msg.Portal.Metadata.(*waid.PortalMetadata).LastSync.Add(5*time.Minute).After(time.Now()) {

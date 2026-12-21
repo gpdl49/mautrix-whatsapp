@@ -1,3 +1,7 @@
+# homestacks: vendored code keeps its upstream style. The -repo hooks ignore
+# this, so the Go hooks below are the variants that respect it.
+exclude: ^third_party/
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -11,13 +15,13 @@ repos:
   - repo: https://github.com/tekwizely/pre-commit-golang
     rev: v1.0.0-rc.4
     hooks:
-      - id: go-imports-repo
+      - id: go-imports
         args:
           - "-local"
           - "go.mau.fi/mautrix-whatsapp"
           - "-w"
-      - id: go-vet-repo-mod
-      - id: go-staticcheck-repo-mod
+      - id: go-vet-mod
+      - id: go-staticcheck-mod
       - id: go-mod-tidy
 
   - repo: https://github.com/beeper/pre-commit-go

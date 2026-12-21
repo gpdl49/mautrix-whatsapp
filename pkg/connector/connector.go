@@ -49,6 +49,10 @@ import (
 )
 
 type WhatsAppConnector struct {
+	callDB         *callBridgeStore // homestacks: call bridge
+	callDirectLock sync.Mutex       // homestacks: call bridge, guards m.direct updates
+	callGroups     *callGroupStore  // homestacks: group calls
+
 	Bridge      *bridgev2.Bridge
 	Config      Config
 	DeviceStore *sqlstore.Container
@@ -74,6 +78,7 @@ var (
 	_ bridgev2.MaxFileSizeingNetwork   = (*WhatsAppConnector)(nil)
 	_ bridgev2.StoppableNetwork        = (*WhatsAppConnector)(nil)
 	_ bridgev2.NetworkResettingNetwork = (*WhatsAppConnector)(nil)
+	_ bridgev2.ProxyingNetwork         = (*WhatsAppConnector)(nil)
 )
 
 func (wa *WhatsAppConnector) SetMaxFileSize(maxSize int64) {
@@ -93,6 +98,7 @@ func (wa *WhatsAppConnector) GetName() bridgev2.BridgeName {
 }
 
 func (wa *WhatsAppConnector) Init(bridge *bridgev2.Bridge) {
+	initCapsOnce.Do(initCaps)
 	wa.Bridge = bridge
 	wa.MsgConv = msgconv.New(bridge)
 	wa.MsgConv.AnimatedStickerConfig = wa.Config.AnimatedSticker
@@ -111,7 +117,7 @@ func (wa *WhatsAppConnector) Init(bridge *bridgev2.Bridge) {
 	wa.MsgConv.DB = wa.DB
 	wa.Bridge.Commands.(*commands.Processor).AddHandlers(
 		cmdAccept, cmdSync, cmdResetAppState, cmdInviteLink, cmdResolveLink, cmdJoin,
-		cmdCallReply, cmdCall, // homestacks: call auto-reply, outgoing call invites
+		cmdCallReply, cmdCall, cmdCallBridge, cmdGroupCall, // homestacks: call auto-reply, outgoing invites and call bridge
 	)
 	wa.mediaEditCache = make(MediaEditCache)
 	wa.unmigratedDMs = exsync.NewSet[networkid.PortalKey]()
@@ -150,7 +156,7 @@ func (wa *WhatsAppConnector) Start(ctx context.Context) error {
 	if err != nil {
 		return bridgev2.DBUpgradeError{Err: err, Section: "whatsmeow"}
 	}
-	if !wa.Bridge.Background {
+	if !wa.Bridge.Background && wa.Bridge.DB.Dialect == dbutil.Postgres {
 		err = wa.DeviceStore.LIDMap.FillCache(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to fill LID cache: %w", err)

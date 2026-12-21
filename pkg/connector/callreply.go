@@ -222,6 +222,10 @@ func (wa *WhatsAppClient) callAutoReplySettings() (enabled bool, message string)
 // handleCallAutoReply is a whatsmeow event handler. It always returns true:
 // the auto-reply is best effort and must never hold up event acknowledgement.
 func (wa *WhatsAppClient) handleCallAutoReply(rawEvt any) bool {
+	return wa.routeCallReply(rawEvt, wa.autoReplyToCall)
+}
+
+func (wa *WhatsAppClient) routeCallReply(rawEvt any, reply func(context.Context, types.BasicCallMeta, string, string)) bool {
 	var meta types.BasicCallMeta
 	var callType string
 	switch evt := rawEvt.(type) {
@@ -234,7 +238,7 @@ func (wa *WhatsAppClient) handleCallAutoReply(rawEvt any) bool {
 		return true
 	}
 	enabled, message := wa.callAutoReplySettings()
-	if !enabled || time.Since(meta.Timestamp) > callEventMaxAge {
+	if !enabled || wa.bridgingCall(meta.GroupJID) || wa.ringingGroup(meta.GroupJID) || time.Since(meta.Timestamp) > callEventMaxAge {
 		return true
 	}
 	if !meta.GroupJID.IsEmpty() && !wa.Main.Config.CallAutoReply.IncludeGroupCalls {
@@ -243,18 +247,21 @@ func (wa *WhatsAppClient) handleCallAutoReply(rawEvt any) bool {
 	if !callReplies.markCall(time.Now(), string(wa.UserLogin.ID), meta.CallID) {
 		return true
 	}
-	log := wa.UserLogin.Log.With().
+	log := wa.Main.Bridge.Log.With().
 		Str("action", "call auto-reply").
 		Str("call_id", meta.CallID).
-		Stringer("call_creator", meta.CallCreator).
 		Str("call_type", callType).
 		Logger()
 	// Declining and replying both hit the network; do it off the event loop.
-	go wa.autoReplyToCall(log.WithContext(wa.Main.Bridge.BackgroundCtx), meta, callType, message)
+	go reply(log.WithContext(wa.Main.Bridge.BackgroundCtx), meta, callType, message)
 	return true
 }
 
 func (wa *WhatsAppClient) autoReplyToCall(ctx context.Context, meta types.BasicCallMeta, callType, message string) {
+	wa.sendCallReply(ctx, meta, callType, message, true)
+}
+
+func (wa *WhatsAppClient) sendCallReply(ctx context.Context, meta types.BasicCallMeta, callType, message string, reject bool) {
 	log := zerolog.Ctx(ctx)
 	caller := meta.CallCreator
 	if caller.IsEmpty() {
@@ -285,10 +292,13 @@ func (wa *WhatsAppClient) autoReplyToCall(ctx context.Context, meta types.BasicC
 		dm = pn
 	}
 
-	if err := wa.Client.RejectCall(ctx, caller, meta.CallID); err != nil {
-		log.Err(err).Msg("Failed to reject incoming call")
-	} else {
-		log.Debug().Msg("Rejected incoming call")
+	if reject {
+		if err := wa.Client.RejectCall(ctx, caller, meta.CallID); err != nil {
+			log.Error().Msg("Failed to reject incoming call")
+			log.Debug().Err(err).Msg("RejectCall error")
+		} else {
+			log.Debug().Msg("Rejected incoming call")
+		}
 	}
 
 	data := callReplyTemplateData{
@@ -330,7 +340,8 @@ func (wa *WhatsAppClient) autoReplyToCall(ctx context.Context, meta types.BasicC
 			if err != nil {
 				// Send the text anyway: a caller being told "I can't take
 				// WhatsApp calls" without a link is still better than silence.
-				log.Err(err).Msg("Failed to create the call room; replying without a link")
+				log.Error().Msg("Failed to create the call room; replying without a link")
+				log.Debug().Err(err).Msg("Call auto-reply error")
 			} else {
 				newRoom = true
 				if cooling {
@@ -348,14 +359,17 @@ func (wa *WhatsAppClient) autoReplyToCall(ctx context.Context, meta types.BasicC
 		status = callReplyFailed
 		tmpl, err := parseCallReplyTemplate(message)
 		if err != nil {
-			log.Err(err).Msg("Invalid call auto-reply template, falling back to bridge config")
+			log.Error().Msg("Invalid call auto-reply template, falling back to bridge config")
+			log.Debug().Err(err).Msg("Call auto-reply error")
 			tmpl = cfg.messageTemplate
 		}
 		replyText, err = renderCallReply(tmpl, data)
 		if err != nil {
-			log.Err(err).Msg("Failed to render call auto-reply")
+			log.Error().Msg("Failed to render call auto-reply")
+			log.Debug().Err(err).Msg("Call auto-reply error")
 		} else if _, err = wa.Client.SendMessage(ctx, dm, &waE2E.Message{Conversation: proto.String(replyText)}); err != nil {
-			log.Err(err).Msg("Failed to send call auto-reply")
+			log.Error().Msg("Failed to send call auto-reply")
+			log.Debug().Err(err).Msg("Call auto-reply error")
 		} else {
 			status = callReplySent
 			log.Info().Msg("Sent call auto-reply")
