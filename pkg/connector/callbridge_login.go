@@ -113,6 +113,7 @@ func (wa *WhatsAppClient) attachCalls(ctx context.Context, factories callFactori
 			run.start(offer.PeerJID(), offer)
 		}
 	})
+	wa.attachGroups(ctx, run)
 	wa.calls.active.Store(run)
 	if cli.IsLoggedIn() {
 		run.connected()
@@ -149,6 +150,9 @@ func (wa *WhatsAppClient) bridgingCall(group types.JID) bool {
 }
 
 func (wa *WhatsAppClient) bridgeFallback(ctx context.Context, offer callmedia.IncomingCall) {
+	if _, group := offer.(callmedia.IncomingGroupCall); group {
+		return // Never text whoever started a group call.
+	}
 	enabled, message := wa.callAutoReplySettings()
 	if !enabled {
 		return
@@ -170,6 +174,10 @@ func (wa *WhatsAppClient) bridgeFallback(ctx context.Context, offer callmedia.In
 func (wa *WhatsAppClient) bridgeNotice(key, peer, body string) {
 	ctx := wa.Main.Bridge.BackgroundCtx
 	if ctx.Err() != nil || wa.Main.Bridge.IsStopping() {
+		return
+	}
+	if group, ok := groupJID(peer); ok {
+		wa.groupNotice(group, body)
 		return
 	}
 	_, _, dm := wa.callPeer(ctx, peer)

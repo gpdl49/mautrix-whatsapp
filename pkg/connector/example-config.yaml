@@ -148,6 +148,13 @@ call_bridge:
     cleanup_retry_interval: 10m
     # Optional HTTPS MatrixRTC authoriser override.
     authoriser_url: ""
+    # Calls in WhatsApp groups, managed in each group with !wa group-call.
+    group_calls:
+        # Needs call_bridge.enabled and the login's own opt-in too. Incoming calls
+        # ring only in groups where the user has turned that on.
+        enabled: false
+        # Starting a call that rings more people than this asks for confirmation.
+        confirm_above: 5
 
 # homestacks: call auto-reply (see HOMESTACKS.md). The bridge declines calls
 # and texts the caller. Users can override the message

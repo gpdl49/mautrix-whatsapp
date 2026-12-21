@@ -404,7 +404,7 @@ func parseGroupParticipant(node *waBinary.Node) (GroupCallParticipant, error) {
 	attrs := node.AttrGetter()
 	participant := GroupCallParticipant{
 		JID: attrs.JID("jid"), PN: attrs.OptionalJIDOrEmpty("user_pn"),
-		State: attrs.String("state"), Type: attrs.OptionalString("type"),
+		State: attrs.OptionalString("state"), Type: attrs.OptionalString("type"),
 	}
 	if err := attrs.Error(); err != nil {
 		return participant, fmt.Errorf("signaling: parse group participant: %w", err)

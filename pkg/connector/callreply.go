@@ -238,7 +238,7 @@ func (wa *WhatsAppClient) routeCallReply(rawEvt any, reply func(context.Context,
 		return true
 	}
 	enabled, message := wa.callAutoReplySettings()
-	if !enabled || wa.bridgingCall(meta.GroupJID) || time.Since(meta.Timestamp) > callEventMaxAge {
+	if !enabled || wa.bridgingCall(meta.GroupJID) || wa.ringingGroup(meta.GroupJID) || time.Since(meta.Timestamp) > callEventMaxAge {
 		return true
 	}
 	if !meta.GroupJID.IsEmpty() && !wa.Main.Config.CallAutoReply.IncludeGroupCalls {

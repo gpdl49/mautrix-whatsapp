@@ -20,6 +20,10 @@ Experimental 1:1 video also requires `call_bridge.video: true` (default false).
 Use `!wa call-bridge video` in a DM to start with video. Review the
 [conversion and isolation limits](pkg/callvideo/README.md) before enabling it.
 
+**Group calls.** An add-on to the above, off unless `call_bridge.group_calls.enabled` is
+true. `!wa group-call ring on` makes one group's calls ring for one login, and
+`!wa group-call start` calls everyone in it. See [Group calls](CALLS.md#group-calls).
+
 **Call auto-reply.** With `call_auto_reply.enabled: true` the bridge defaults to
 replying on all logins. An active voice bridge only uses this for 1:1 calls if
 Matrix cannot be rung. For a normal incoming 1:1 auto-reply the bridge:
@@ -160,7 +164,7 @@ All feature code lives in **new files**. Every hook into an upstream file is a s
 |---|---|
 | `pkg/connector/client.go` | registers `handleCallAutoReply` as a second whatsmeow event handler, right after `handleWAEvent`. Stores the per-login call binding, attaches before connect and detaches on failure, disconnect or logout |
 | `pkg/connector/handlewhatsapp.go` | signals connect/disconnect and suppresses the legacy 1:1 notice for active call bridges |
-| `pkg/connector/connector.go` | stores `callDB` and adds `cmdCallReply`, `cmdCall` and `cmdCallBridge` to the command list; `startCallState` guard (an `if` with a `return`, three lines after gofmt) in `Start`, right after the `whatsapp` DB upgrade |
+| `pkg/connector/connector.go` | stores `callDB` and `callGroups`, and adds `cmdCallReply`, `cmdCall`, `cmdCallBridge` and `cmdGroupCall` to the command list; `startCallState` guard (an `if` with a `return`, three lines after gofmt) in `Start`, right after the `whatsapp` DB upgrade |
 | `pkg/connector/config.go` | `CallAutoReply` and `CallBridge` fields, `postProcessCalls()`, both config upgrade helpers and both blocks in `GetConfig` |
 | `pkg/connector/example-config.yaml` | `call_bridge:` and `call_auto_reply:` sections appended at the end |
 | `pkg/waid/dbmeta.go` | `CallAutoReply` field on `UserLoginMetadata` |
@@ -170,6 +174,7 @@ New files:
 | File | Purpose |
 |---|---|
 | `pkg/connector/callbridge*.go` | login binding, adapter factories, commands, call state and audio, private rooms, startup recovery and tests. Hooks into the fork’s `callstate.go` and `callreply.go` |
+| `pkg/connector/callbridge_group*.go` | group calls: per-group opt-in and its table, room and notices, `!wa group-call`, tests |
 | `pkg/connector/callreply.go` | event handler, decline + text + Matrix notice, dedupe/cooldown tracker with per-caller room reuse |
 | `pkg/connector/callroom.go` | per-call Matrix room, power levels, double-puppet join, link builder, TTL cleanup scheduling |
 | `pkg/connector/callstate.go` | fork-owned DB tables (own version table) for cooldowns and pending call rooms; startup load and sweep |

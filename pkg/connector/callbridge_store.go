@@ -53,6 +53,9 @@ func (wc *WhatsAppConnector) startCallBridge(ctx context.Context) error {
 	}
 	s := &callBridgeStore{db, wc.Bridge.ID}
 	wc.callDB = s
+	if err := wc.startGroupCalls(ctx); err != nil {
+		return err
+	}
 	if wc.Bridge.Background {
 		return nil
 	}

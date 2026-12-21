@@ -34,6 +34,7 @@ type client struct {
 	closed   bool
 	stale    []byte
 	videoOK  bool
+	groups   groupSetup
 }
 
 // New adds one ordinary event listener. Construction is safe before
@@ -72,7 +73,7 @@ func (l *client) Close() {
 	}
 }
 
-func (l *client) reserveCall(incoming, video bool) (*call, error) {
+func (l *client) reserveCall(incoming, video bool, group *groupState) (*call, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || (incoming && l.incoming == nil) {
@@ -82,10 +83,10 @@ func (l *client) reserveCall(incoming, video bool) (*call, error) {
 		return nil, errors.New("wacall: login already busy")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &call{login: l, incoming: incoming, video: video, started: time.Now(), ctx: ctx, cancel: cancel,
+	c := &call{login: l, incoming: incoming, video: video, group: group, started: time.Now(), ctx: ctx, cancel: cancel,
 		ready: make(chan struct{}), ended: make(chan struct{}), done: make(chan struct{})}
 	c.direct = mc.NewDirect(ctx, l.wa, c.send, c.attach)
-	if l.videoOK {
+	if l.videoOK && group == nil {
 		c.controls = make(chan *events.UnknownCallEvent, 8)
 		c.direct.AdvertiseVideo()
 	}
@@ -108,7 +109,7 @@ func (l *client) place(ctx context.Context, peer string, video bool) (out callme
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	c, err := l.reserveCall(false, video)
+	c, err := l.reserveCall(false, video, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +156,9 @@ func (l *client) handle(evt any) {
 	c = l.active
 	bound := c != nil && c.bound
 	l.mu.Unlock()
+	if l.handleGroup(evt, c, bound) {
+		return
+	}
 	switch ev := evt.(type) {
 	case *events.Disconnected, *events.StreamError, *events.ManualLoginReconnect, events.PermanentDisconnect:
 		if c != nil {
@@ -169,7 +173,7 @@ func (l *client) handle(evt any) {
 			go l.EndStale(context.Background(), stale)
 		}
 	case *events.CallOffer:
-		if ev.Data == nil || ev.CallID == "" || !ev.GroupJID.IsEmpty() {
+		if ev.Data == nil || ev.CallID == "" {
 			return
 		}
 		attrs := ev.Data.AttrGetter()
@@ -182,7 +186,7 @@ func (l *client) handle(evt any) {
 		if c != nil || !directJID(ev.From) || (!ev.Timestamp.IsZero() && time.Since(ev.Timestamp) >= 30*time.Second) {
 			return
 		}
-		c, _ = l.reserveCall(true, signaling.OfferHasVideo(ev.Data))
+		c, _ = l.reserveCall(true, signaling.OfferHasVideo(ev.Data), nil)
 		if c == nil {
 			return
 		}

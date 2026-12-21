@@ -64,6 +64,9 @@ func (c *call) send(ctx context.Context, node waBinary.Node) error {
 				return
 			}
 			code := ackError(ack)
+			if code == ackPartial && c.group != nil {
+				code = 0
+			}
 			if code != 0 {
 				c.ackCode.Store(code)
 				if action == "offer" || action == "accept" {
@@ -104,8 +107,11 @@ func (l *client) terminal(r mc.Route, reject bool) waBinary.Node {
 }
 
 func (l *client) EndStale(ctx context.Context, data []byte) (err error) {
+	if onlyRangData(data) {
+		return nil
+	}
 	var r mc.Route
-	if json.Unmarshal(data, &r) != nil || r.ID == "" || !directJID(r.To) || !directJID(r.Creator) {
+	if json.Unmarshal(data, &r) != nil || r.ID == "" || !routable(r) || !directJID(r.Creator) {
 		return errors.New("wacall: invalid recovery data")
 	}
 	for _, dev := range r.Devices {

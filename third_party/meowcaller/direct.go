@@ -20,6 +20,7 @@ type Direct struct {
 	ctx    context.Context
 	attach func(*Call, Route) bool
 	Stats  PacketStats
+	group  directGroup
 }
 
 // Route holds only the addressing needed for a later terminate.
@@ -33,6 +34,7 @@ type PacketStats struct {
 	RelayIn, RTPIn, AudioIn, AudioOut, DecodeFailures, SendFailures atomic.Uint64
 	RelaySelected, Allocated, Reported                              atomic.Bool
 	FirstAudio                                                      atomic.Int64
+	EpochsMissed                                                    atomic.Uint64 // Group devices we could not give our key to.
 }
 
 func NewDirect(ctx context.Context, wa *whatsmeow.Client, send func(context.Context, waBinary.Node) error, attach func(*Call, Route) bool) *Direct {
@@ -53,9 +55,12 @@ func (d *Direct) Offer(ev *events.CallOffer) { d.client.eng.onOffer(ev) }
 
 func (d *Direct) Stop(id, reason string) { d.client.eng.finishCall(id, reason) }
 
-// Handle only forwards direct call events. Leave unknown, video and group
-// controls to whatsmeow, including the normal ack and event dispatch.
+// Handle only forwards direct call events. Leave unknown and video controls to
+// whatsmeow, including the normal ack and event dispatch.
 func (d *Direct) Handle(event any) {
+	if d.handleGroup(event) {
+		return
+	}
 	e := d.client.eng
 	switch ev := event.(type) {
 	case *events.CallOffer:

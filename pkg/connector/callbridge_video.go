@@ -16,7 +16,7 @@ func (r *callBridgeRun) enableVideo() {
 }
 
 func (c *bridgedCall) ringMatrix(ctx context.Context) (callmedia.MatrixCall, error) {
-	if v, ok := c.run.mx.(callmedia.VideoRinger); ok && c.run.cfg.Video {
+	if v, ok := c.run.mx.(callmedia.VideoRinger); ok && c.allowsVideo() {
 		return v.RingVideo(ctx, c.room, c.video)
 	}
 	return c.run.mx.Ring(ctx, c.room)
@@ -38,13 +38,20 @@ func (c *bridgedCall) placeWA(ctx context.Context) (callmedia.OutgoingCall, erro
 
 func (c *bridgedCall) hasMatrixVideo() bool {
 	_, ok := c.matrix.(callmedia.VideoLeg)
-	return ok && c.run.cfg.Video
+	return ok && c.allowsVideo()
+}
+
+// Group call handles embed the 1:1 ones and so also have the video methods.
+// Never use those: they skip the bookkeeping that makes us leave the group call.
+func (c *bridgedCall) allowsVideo() bool {
+	_, group := groupJID(c.peer)
+	return c.run.cfg.Video && !group
 }
 
 func (c *bridgedCall) startVideo(ctx context.Context) func() {
 	mx, mok := c.matrix.(callmedia.VideoLeg)
 	wa, wok := c.whatsapp.(callmedia.VideoLeg)
-	if !c.run.cfg.Video || !mok || !wok {
+	if !c.allowsVideo() || !mok || !wok {
 		return func() {}
 	}
 	opts := callmedia.VideoOptions{MaxEncoders: c.run.cfg.VideoEncoders, Height: c.run.cfg.VideoHeight}

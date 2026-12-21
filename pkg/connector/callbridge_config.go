@@ -25,6 +25,8 @@ type CallBridgeConfig struct {
 	RingTimeout          time.Duration `yaml:"ring_timeout"`
 	CleanupRetryInterval time.Duration `yaml:"cleanup_retry_interval"`
 	AuthoriserURL        string        `yaml:"authoriser_url"`
+
+	GroupCalls CallBridgeGroupConfig `yaml:"group_calls"`
 }
 
 func upgradeCallBridgeConfig(h up.Helper) {
@@ -35,6 +37,8 @@ func upgradeCallBridgeConfig(h up.Helper) {
 	h.Copy(up.Str|up.Int, "call_bridge", "ring_timeout")
 	h.Copy(up.Str|up.Int, "call_bridge", "cleanup_retry_interval")
 	h.Copy(up.Str|up.Null, "call_bridge", "authoriser_url")
+	h.Copy(up.Bool, "call_bridge", "group_calls", "enabled")
+	h.Copy(up.Int, "call_bridge", "group_calls", "confirm_above")
 }
 
 func (c *Config) postProcessCalls() error {
@@ -59,6 +63,9 @@ func (c *Config) postProcessCalls() error {
 	}
 	if cfg.RingTimeout < 0 || cfg.CleanupRetryInterval < 0 {
 		return errors.New("call_bridge requires positive ring_timeout and cleanup_retry_interval")
+	}
+	if cfg.GroupCalls.ConfirmAbove < 0 {
+		return errors.New("call_bridge.group_calls.confirm_above can't be negative")
 	}
 	if cfg.AuthoriserURL != "" {
 		u, err := url.Parse(cfg.AuthoriserURL)
