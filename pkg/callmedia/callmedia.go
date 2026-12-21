@@ -45,9 +45,8 @@ type Leg interface {
 // WhatsAppCalls places and receives 1:1 calls for one WhatsApp login.
 type WhatsAppCalls interface {
 	// OnIncoming sets the handler for ringing calls. The handler must return
-	// quickly. Implementations are created and given a handler before the login
-	// connects: the library's hooks can't be installed on a live connection, so
-	// opting in takes effect on the login's next connect.
+	// quickly. An implementation may be created at any time, connected or not,
+	// and sees calls that start ringing after OnIncoming.
 	OnIncoming(func(IncomingCall))
 	// Place rings a user and returns once they are being rung.
 	Place(ctx context.Context, peerJID string) (OutgoingCall, error)
@@ -56,8 +55,8 @@ type WhatsAppCalls interface {
 	// already over is not an error.
 	EndStale(ctx context.Context, recoveryData []byte) error
 	// Close hangs up every call and stops handling new ones at once, even while
-	// connected. Anything that can only be unhooked while disconnected must be
-	// inert after Close.
+	// connected. It is safe to call more than once and from any goroutine,
+	// including from inside a WhatsApp event handler.
 	Close()
 }
 
