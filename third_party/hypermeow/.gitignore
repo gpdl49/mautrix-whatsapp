@@ -1,0 +1,4 @@
+
+# homestacks: the bridge repository ignores these, but they are embedded or test data here
+!*.json
+!*.yaml

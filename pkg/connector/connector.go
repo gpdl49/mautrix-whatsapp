@@ -45,6 +45,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/connector/wadb"
+	"go.mau.fi/mautrix-whatsapp/pkg/hypermeowdb" // homestacks: whatsmeow to hypermeow schema
 	"go.mau.fi/mautrix-whatsapp/pkg/msgconv"
 )
 
@@ -147,6 +148,9 @@ func (wa *WhatsAppConnector) Init(bridge *bridgev2.Bridge) {
 func (wa *WhatsAppConnector) Start(ctx context.Context) error {
 	if !wa.MsgConv.DirectMedia && wa.Config.LazyAvatars {
 		return fmt.Errorf("lazy_avatars set without enabling global direct_media")
+	}
+	if err := hypermeowdb.Prepare(ctx, wa.Bridge.DB.Database); err != nil { // homestacks: whatsmeow to hypermeow schema
+		return bridgev2.DBUpgradeError{Err: err, Section: "hypermeow"}
 	}
 	err := wa.DeviceStore.Upgrade(ctx)
 	if err != nil {

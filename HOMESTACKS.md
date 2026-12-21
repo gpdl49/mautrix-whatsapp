@@ -116,6 +116,10 @@ The fork used to carry a per-chat send limit (`!wa rate-limit`), held messages (
 longer read or written and can be dropped. Old `rate_limit` and `offline_hours` keys in portal metadata
 are ignored.
 
+**hypermeow instead of whatsmeow** (branch `feat/hypermeow` only). `go.mod` replaces whatsmeow with the
+copy in `third_party/hypermeow`, and the database is moved to its schema at startup. Reasons, rollback and
+the extra step for every upstream merge are in [third_party/HYPERMEOW.md](third_party/HYPERMEOW.md).
+
 ## Branches and tags
 
 | Ref | Meaning |
@@ -145,7 +149,7 @@ All feature code lives in **new files**. Every hook into an upstream file is a s
 | Upstream file | Hook |
 |---|---|
 | `pkg/connector/client.go` | registers `handleCallAutoReply` as a second whatsmeow event handler, right after `handleWAEvent` |
-| `pkg/connector/connector.go` | adds `cmdCallReply` and `cmdCall` to the command list; `startCallState` guard (an `if` with a `return`, three lines after gofmt) in `Start`, right after the `whatsapp` DB upgrade |
+| `pkg/connector/connector.go` | adds `cmdCallReply` and `cmdCall` to the command list; `startCallState` guard (an `if` with a `return`, three lines after gofmt) in `Start`, right after the `whatsapp` DB upgrade; `hypermeowdb.Prepare` guard before the whatsmeow DB upgrade |
 | `pkg/connector/config.go` | `CallAutoReply` field on `Config`; `postProcess()` call at the end of `PostProcess`; `upgradeCallAutoReplyConfig(helper)` in `upgradeConfig`; `call_auto_reply` block entry in `GetConfig` |
 | `pkg/connector/example-config.yaml` | `call_auto_reply:` section appended at the end |
 | `pkg/waid/dbmeta.go` | `CallAutoReply` field on `UserLoginMetadata` |
@@ -162,6 +166,9 @@ New files:
 | `pkg/connector/callinvite.go` | `!wa call`: call room + WhatsApp invite text, mirrored into the portal |
 | `pkg/connector/callreply_test.go` | unit tests for the pure parts, the tracker/cooldown logic, and a SQLite round trip of `callstate.go` |
 | `pkg/waid/callreply.go` | per-login settings stored in login metadata |
+| `pkg/hypermeowdb/` | moves a whatsmeow v16 database to hypermeow's schema; rollback SQL |
+| `pkg/connector/hypermeow_test.go` | fails if the hypermeow copy is behind `go.mod`, or drops HD photos and videos |
+| `third_party/hypermeow*`, `third_party/*.sh` | the library copy, its pins, sync and import-path scripts, migration check |
 
 ## Upstreaming
 
