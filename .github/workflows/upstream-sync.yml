@@ -93,7 +93,9 @@ jobs:
       - uses: actions/setup-go@v7
         if: steps.merge.outputs.tag != ''
         with:
-          go-version-file: go.mod
+          # Same Go as the image (golang:1-alpine). go.mod's `go` line is only
+          # the language version and can be older than what the code needs.
+          go-version: stable
           cache: true
 
       - name: Build, vet and test
