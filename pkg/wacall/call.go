@@ -11,6 +11,7 @@ import (
 
 	mc "github.com/purpshell/meowcaller"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 )
@@ -20,6 +21,8 @@ var errPanic = errors.New("wacall: recovered call engine panic")
 type call struct {
 	login              *client
 	direct             *mc.Direct
+	raw                *mc.Call
+	controls           chan *events.UnknownCallEvent
 	ctx                context.Context
 	cancel             context.CancelFunc
 	started            time.Time
@@ -64,6 +67,7 @@ func (c *call) attach(raw *mc.Call, route mc.Route) bool {
 		route.Creator = route.To
 	}
 	c.route, c.answer, c.bound = route, raw.AnswerAudio, true
+	c.raw = raw
 	raw.Receive(mc.SinkFunc(c.receive))
 	raw.Play(source{c})
 	raw.OnReady(func() { c.progress(false) })
@@ -134,6 +138,9 @@ func (c *call) recoverSetup(err *error) {
 }
 
 func (c *call) Answer(ctx context.Context) (leg callmedia.Leg, err error) {
+	return c.accept(ctx, false)
+}
+func (c *call) accept(ctx context.Context, video bool) (leg callmedia.Leg, err error) {
 	defer c.recoverSetup(&err)
 	c.login.mu.Lock()
 	if c.answering || c.reason != "" || !c.incoming {
@@ -146,7 +153,11 @@ func (c *call) Answer(ctx context.Context) (leg callmedia.Leg, err error) {
 		_ = c.Reject(context.Background())
 		return nil, ctx.Err()
 	}
-	if err = c.answer(ctx); err != nil {
+	answer := c.answer
+	if video && c.controls != nil && c.video {
+		answer = func(ctx context.Context) error { return c.direct.AnswerVideo(ctx, c.raw) }
+	}
+	if err = answer(ctx); err != nil {
 		_ = c.end(context.Background(), "accept_failed", true)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

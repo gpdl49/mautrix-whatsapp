@@ -261,13 +261,13 @@ func (c *Client) tokenFromHomeserver(ctx context.Context, intent *appservice.Int
 
 // sendMembership publishes the ghost's membership. created is the time of the
 // first one, or zero if this is it.
-func sendMembership(ctx context.Context, intent *appservice.IntentAPI, room id.RoomID, f focus, created time.Time) (id.EventID, error) {
+func sendMembership(ctx context.Context, intent *appservice.IntentAPI, room id.RoomID, f focus, created time.Time, callIntent string) (id.EventID, error) {
 	f.Alias = string(room)
 	content := memberContent{
 		Application: "m.call", Scope: "m.room", DeviceID: deviceID,
 		MembershipID: membershipID(intent.UserID, deviceID),
 		Expires:      memberExpiry.Milliseconds(),
-		Intent:       "audio",
+		Intent:       callIntent,
 		FocusActive:  focusActive{Type: "livekit", Selection: "multi_sfu"},
 		Foci:         []focus{f},
 	}
@@ -305,7 +305,7 @@ func updateLeave(ctx context.Context, intent *appservice.IntentAPI, delay id.Del
 	return err
 }
 
-func sendRing(ctx context.Context, intent *appservice.IntentAPI, room id.RoomID, target id.UserID, member id.EventID) (id.EventID, error) {
+func sendRing(ctx context.Context, intent *appservice.IntentAPI, room id.RoomID, target id.UserID, member id.EventID, callIntent string) (id.EventID, error) {
 	resp, err := intent.SendMessageEvent(ctx, room, notificationEventType, notificationContent{
 		SlotID:   slotID,
 		Mentions: event.Mentions{UserIDs: []id.UserID{target}},
@@ -313,7 +313,7 @@ func sendRing(ctx context.Context, intent *appservice.IntentAPI, room id.RoomID,
 		Relates:  relation{Type: "m.reference", EventID: member},
 		SenderTS: time.Now().UnixMilli(),
 		Lifetime: ringLifetime.Milliseconds(),
-		Intent:   "audio",
+		Intent:   callIntent,
 	})
 	if err != nil {
 		return "", fmt.Errorf("ring: %w", scrub(err))

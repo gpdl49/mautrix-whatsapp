@@ -739,7 +739,7 @@ func (e *engine) registerIncoming(ev *events.CallOffer, callKey []byte) {
 	// Answer/Reject decision. It keeps the offer alive and joins the relay election while
 	// the integrator decides — even a call the user goes on to decline has usually already
 	// been preaccepted.
-	if err := e.sendPreaccept(ev.CallID, ev.From, peer, isVideo); err != nil {
+	if err := e.sendPreaccept(ev.CallID, ev.From, peer, isVideo || (e.direct != nil && e.direct.video.preaccept.Load() && signaling.OfferHasVideo(ev.Data))); err != nil {
 		e.c.log.Warn().Err(err).Str("call_id", ev.CallID).Msg("preaccept failed")
 	}
 
@@ -1151,6 +1151,11 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	var rekeyPeer func(string) error
 	answeringPeer := ev.From.String()
 	if current := e.calls[ev.CallID]; current != nil {
+		// An audio-only accept needs a new upgrade handshake before any
+		// camera data is sent, even when Direct originally offered video.
+		if e.direct != nil && current.localVideo && !signaling.OfferHasVideo(ev.Data) {
+			current.localVideo, current.remoteVideo = false, false
+		}
 		if device, ok := inviteDeviceCapability(ev.From, ev.Data); ok {
 			current.invitePeerDevice = device
 		}
@@ -1175,6 +1180,7 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 	if m.call != nil && m.call.State() < CallPhaseConnecting {
 		m.call.setPhase(CallPhaseConnecting)
 	}
+	video := e.callIsVideo(ev.CallID)
 	if m.call != nil {
 		m.call.markPeerAccepted()
 	}
@@ -1183,11 +1189,11 @@ func (e *engine) onAccept(ev *events.CallAccept) {
 		Str("call_id", ev.CallID).
 		Str("from", ev.From.String()).
 		Str("platform", ev.RemotePlatform).
-		Bool("video", m.localVideo || m.remoteVideo).
+		Bool("video", video).
 		Msg("peer accepted outgoing call")
 	e.c.diag.Emit("meta", map[string]any{
 		"event": "peer_accept", "call_id": ev.CallID,
-		"from": ev.From.String(), "platform": ev.RemotePlatform, "video": m.localVideo || m.remoteVideo,
+		"from": ev.From.String(), "platform": ev.RemotePlatform, "video": video,
 	})
 	e.maybeStartMedia(ev.CallID)
 }
@@ -1519,6 +1525,10 @@ func (e *engine) onVideoStanza(v *waBinary.Node) {
 	case signaling.VideoStateDisabled, signaling.VideoStateStopped:
 		m.remoteVideo = false
 	case signaling.VideoStateUpgradeAccept:
+		if e.direct != nil && !m.videoGate {
+			e.mu.Unlock()
+			return
+		}
 		m.localVideo = true
 		m.videoGate = false
 		announceEnabled = true

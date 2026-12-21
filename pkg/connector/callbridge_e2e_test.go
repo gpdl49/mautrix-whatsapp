@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
 	"go.mau.fi/whatsmeow"
@@ -46,6 +47,9 @@ const (
 // toneCall is a WhatsApp call whose other side plays a tone.
 type toneCall struct {
 	peer     string
+	id       string // Deduplication is process-wide, including across tests.
+	video    []byte
+	received chan []byte
 	answered chan struct{}
 	done     chan struct{}
 	once     sync.Once
@@ -57,13 +61,13 @@ type toneCall struct {
 }
 
 func newToneCall(peer string) *toneCall {
-	return &toneCall{peer: peer, answered: make(chan struct{}), done: make(chan struct{})}
+	return &toneCall{peer: peer, id: uuid.NewString(), received: make(chan []byte, 1), answered: make(chan struct{}), done: make(chan struct{})}
 }
 
-func (c *toneCall) ID() string                   { return "e2e-" + c.peer }
+func (c *toneCall) ID() string                   { return c.id }
 func (c *toneCall) RecoveryData() []byte         { return []byte("{}") }
 func (c *toneCall) PeerJID() string              { return c.peer }
-func (c *toneCall) IsVideo() bool                { return false }
+func (c *toneCall) IsVideo() bool                { return c.video != nil }
 func (c *toneCall) Ended() <-chan struct{}       { return c.done }
 func (c *toneCall) Done() <-chan struct{}        { return c.done }
 func (c *toneCall) EndReason() string            { return "hangup" }
@@ -123,11 +127,13 @@ func (c *toneCall) share(hz float64) float64 {
 type toneCalls struct {
 	incoming func(callmedia.IncomingCall)
 	placed   chan *toneCall
+	video    []byte
 }
 
 func (f *toneCalls) OnIncoming(fn func(callmedia.IncomingCall)) { f.incoming = fn }
 func (f *toneCalls) Place(_ context.Context, peer string) (callmedia.OutgoingCall, error) {
 	c := newToneCall(peer)
+	c.video = f.video
 	f.placed <- c
 	return c, nil
 }
@@ -141,10 +147,13 @@ type e2eBrowser struct {
 }
 
 func (b *e2eBrowser) do(cmd string, args map[string]any) (r struct {
-	OK     bool
-	Error  string
-	Text   string
-	Tracks []struct{ Hz, DB float64 }
+	OK      bool
+	Error   string
+	Text    string
+	Tracks  []struct{ Hz, DB float64 }
+	Decoded int
+	Sent    int
+	Codec   string
 }) {
 	b.t.Helper()
 	if args == nil {
@@ -163,7 +172,9 @@ func (b *e2eBrowser) do(cmd string, args map[string]any) (r struct {
 	return
 }
 
-func TestE2ECallBridge(t *testing.T) {
+func TestE2ECallBridge(t *testing.T) { testCallBridgeE2E(t, false) }
+
+func testCallBridgeE2E(t *testing.T, video bool) {
 	env := map[string]string{}
 	for _, name := range []string{"E2E_HOMESERVER", "E2E_SERVER_NAME", "E2E_AS_TOKEN", "E2E_ELEMENT", "PLAYWRIGHT_DIR"} {
 		if env[name] = os.Getenv(name); env[name] == "" {
@@ -195,7 +206,7 @@ func TestE2ECallBridge(t *testing.T) {
 	cfg.Encryption.Allow, cfg.Encryption.Default = true, true
 	mx := matrix.NewConnector(cfg)
 	wc := &WhatsAppConnector{}
-	wc.Config.CallBridge = CallBridgeConfig{Enabled: true, RingTimeout: 45 * time.Second, CleanupRetryInterval: time.Minute}
+	wc.Config.CallBridge = CallBridgeConfig{Enabled: true, Video: video, VideoEncoders: 2, VideoHeight: 480, RingTimeout: 45 * time.Second, CleanupRetryInterval: time.Minute}
 	br := bridgev2.NewBridge("whatsapp", db, log, &cfg.Bridge, mx, wc, func(br *bridgev2.Bridge) bridgev2.CommandProcessor { return commands.NewProcessor(br) })
 	br.BackgroundCtx = ctx
 	mx.AS.DoublePuppetValue = "mautrix-whatsapp" // set by mxmain
@@ -215,6 +226,9 @@ func TestE2ECallBridge(t *testing.T) {
 	mustCall(t, wc.callDB.opt(ctx, login.ID, true))
 
 	phone := &toneCalls{placed: make(chan *toneCall, 1)}
+	if video {
+		phone.video = syntheticCamera(t)
+	}
 	wa := &WhatsAppClient{Main: wc, UserLogin: login, Client: &whatsmeow.Client{Store: store.NoopDevice}}
 	wa.connectCalls(ctx, callFactories{
 		whatsapp: func(*whatsmeow.Client, zerolog.Logger) callmedia.WhatsAppCalls { return phone },
@@ -237,6 +251,9 @@ func TestE2ECallBridge(t *testing.T) {
 
 	cmd := exec.Command("node", "../rtccall/testdata/e2e/driver.mjs")
 	cmd.Env = append(os.Environ(), fmt.Sprintf("MIC_HZ=%v", e2eMicHz))
+	if video {
+		cmd.Env = append(cmd.Env, "E2E_CAMERA=1")
+	}
 	cmd.Stderr = os.Stderr
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
@@ -267,14 +284,19 @@ func TestE2ECallBridge(t *testing.T) {
 			var call *toneCall
 			if incoming {
 				call = newToneCall(peer)
+				call.video = phone.video
 				phone.incoming(call)
-			} else if !run.start(peer, nil) {
+			} else if !run.startDirect(peer, nil, video) {
 				t.Fatal("outgoing call refused")
 			}
 			ring := element.do("waitRing", nil)
 			t.Log("Element shows:", ring.Text)
-			if !strings.Contains(strings.ToLower(ring.Text), "incoming voice call") {
-				t.Error("not announced as a voice call")
+			want := "incoming voice call"
+			if video {
+				want = "incoming video call"
+			}
+			if !strings.Contains(strings.ToLower(ring.Text), want) {
+				t.Errorf("expected %s", want)
 			}
 			room := id.RoomID((<-rooms).RoomID)
 			if !direct(room) {
@@ -306,6 +328,9 @@ func TestE2ECallBridge(t *testing.T) {
 			t.Log("Element hears", tracks)
 			if !heard {
 				t.Error("Element did not hear WhatsApp")
+			}
+			if video {
+				verifyCameras(t, element, call)
 			}
 			call.end() // the contact hangs up
 			select {

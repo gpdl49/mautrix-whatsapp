@@ -16,6 +16,9 @@ Calls use temporary, non-federated, unencrypted private rooms and require double
 puppeting. `ring_timeout` defaults to 45s per side and `cleanup_retry_interval`
 to 10m for failed room removals. Live calls have no duration limit. The optional
 `authoriser_url` overrides MatrixRTC discovery.
+Experimental 1:1 video also requires `call_bridge.video: true` (default false).
+Use `!wa call-bridge video` in a DM to start with video. Review the
+[conversion and isolation limits](pkg/callvideo/README.md) before enabling it.
 
 **Call auto-reply.** With `call_auto_reply.enabled: true` the bridge defaults to
 replying on all logins. An active voice bridge only uses this for 1:1 calls if

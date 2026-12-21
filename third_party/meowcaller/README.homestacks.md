@@ -19,3 +19,10 @@ and signaling/stanza_test.go. Run go mod tidy here, record the new revision,
 then replay the separate local patches following the import commit. Run
 go test -race ./... here and rerun the bridge checks including pkg/wacall.
 The root go.mod replace and Dockerfile COPY include the library in the build.
+
+Keep direct_video.go and direct_video_test.go when replaying the local
+patches. Direct video reuses meowcaller's existing control state machine,
+H.264 sender, assembler and authenticated feedback. The local hooks allow
+opt-in preaccept, explicit video answer and placement, feedback requests,
+and outbound RTP orientation. The synthetic relay test uses FFmpeg when
+installed and independently checks both video directions and continued audio.

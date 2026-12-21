@@ -7,14 +7,30 @@ const { chromium } = createRequire(process.env.PLAYWRIGHT_DIR + "/")("playwright
 // Runs in every frame: replaces the microphone with a tone, keeps the peer
 // connections Element Call makes, and listens to the audio it receives.
 // Chromium's own fake microphone hangs on macOS without microphone permission.
-function hook(hz) {
+function hook([hz, camera]) {
   if (navigator.mediaDevices) {
     const label = "Test tone";
     navigator.mediaDevices.enumerateDevices = async () => [
+      ...(camera ? [{ kind: "videoinput", deviceId: "camera", groupId: "g", label: "Test camera", toJSON() { return this; } }] : []),
       { kind: "audioinput", deviceId: "default", groupId: "g", label, toJSON() { return this; } },
       { kind: "audiooutput", deviceId: "default", groupId: "g", label: "Test output", toJSON() { return this; } },
     ];
     navigator.mediaDevices.getUserMedia = async (want) => {
+      const stream = new MediaStream();
+      if (camera && want?.video) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 320;
+        canvas.height = 240;
+        const brush = canvas.getContext("2d");
+        const track = canvas.captureStream(15).getVideoTracks()[0];
+        const timer = setInterval(() => {
+          if (track.readyState === "ended") return clearInterval(timer);
+          brush.fillStyle = "hsl(" + (performance.now() / 10) + " 80% 50%)";
+          brush.fillRect(0, 0, 320, 240);
+        }, 66);
+        stream.addTrack(track);
+        if (!want.audio) return stream;
+      }
       if (!want?.audio) throw new DOMException("no camera", "NotFoundError");
       const ctx = new AudioContext();
       const osc = ctx.createOscillator();
@@ -24,7 +40,9 @@ function hook(hz) {
       gain.gain.value = 0.3;
       osc.connect(gain).connect(out);
       osc.start();
-      return out.stream;
+      if (!camera) return out.stream;
+      stream.addTrack(out.stream.getAudioTracks()[0]);
+      return stream;
     };
   }
   const pcs = (window.__pcs = []);
@@ -63,7 +81,7 @@ const callFrame = (page) => page.frames().find((f) => f.url().includes("element-
 const commands = {
   async login({ name, url, user, password }) {
     const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, permissions: ["microphone", "camera", "notifications"] });
-    await context.addInitScript(hook, Number(process.env.MIC_HZ));
+    await context.addInitScript(hook, [Number(process.env.MIC_HZ), process.env.E2E_CAMERA === "1"]);
     const page = (pages[name] = await context.newPage());
     page.on("console", (m) => process.env.DRIVER_DEBUG && process.stderr.write(`[${name}] ${m.text().slice(0, 400)}\n`));
     await page.goto(url + "/#/login");
@@ -111,6 +129,23 @@ const commands = {
   },
   async shot({ name, path }) {
     await pages[name].screenshot({ path });
+  },
+  async video({ name }) {
+    return callFrame(pages[name]).evaluate(async () => {
+      let decoded = 0, sent = 0, codec = "";
+      for (const pc of window.__pcs) {
+        const stats = await pc.getStats();
+        for (const s of stats.values()) {
+          if (s.kind !== "video") continue;
+          if (s.type === "inbound-rtp") decoded += s.framesDecoded || 0;
+          if (s.type === "outbound-rtp" && s.framesEncoded) {
+            sent += s.framesEncoded;
+            codec = stats.get(s.codecId)?.mimeType;
+          }
+        }
+      }
+      return { decoded, sent, codec };
+    });
   },
   // Dominant frequency and level of the received audio, and WebRTC's own
   // account of it.

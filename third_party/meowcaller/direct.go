@@ -12,9 +12,10 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// Direct owns exactly one audio call. The caller supplies typed events and
+// Direct owns exactly one call. The caller supplies typed events and
 // correlated acknowledgements. No hooks are installed on the login.
 type Direct struct {
+	video  directVideo
 	client *Client
 	ctx    context.Context
 	attach func(*Call, Route) bool

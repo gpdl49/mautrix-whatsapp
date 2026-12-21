@@ -86,7 +86,8 @@ type call struct {
 	delay     id.DelayID
 	tried     bool // a membership may exist
 
-	ring id.EventID
+	initialVideo bool
+	ring         id.EventID
 
 	mu         sync.Mutex
 	sfu        mediaConn
@@ -98,6 +99,8 @@ type call struct {
 	cleanErr   error
 	endOnce    sync.Once
 	identities map[string]bool // every LiveKit identity seen for the target
+
+	videoIdentities map[string]bool // live target memberships only
 }
 
 func newCall(c *Client, key callKey, target id.UserID) *call {
@@ -149,7 +152,7 @@ func (k *call) setup(ctx context.Context) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if k.ring, err = sendRing(ctx, k.intent, k.key.room, k.target, member); err != nil {
+	if k.ring, err = sendRing(ctx, k.intent, k.key.room, k.target, member, k.callIntent()); err != nil {
 		return err
 	}
 	k.log.Info().Stringer("ring_event_id", k.ring).Msg("Ringing on Matrix")
@@ -219,7 +222,7 @@ func (k *call) join() (id.EventID, error) {
 			k.log.Warn().Err(err).Msg("The homeserver does not accept delayed events, a crash would leave the caller in the call")
 		}
 	}
-	evt, err := sendMembership(ctx, k.intent, k.key.room, k.focus, k.joinedAt)
+	evt, err := sendMembership(ctx, k.intent, k.key.room, k.focus, k.joinedAt, k.callIntent())
 	if err != nil {
 		return "", err
 	}
@@ -415,6 +418,7 @@ func (k *call) watch() error {
 
 		k.mu.Lock()
 		sfu, restored := k.sfu, k.restored
+		k.videoIdentities = current
 		for identity := range current {
 			k.identities[identity] = true
 		}

@@ -51,6 +51,7 @@ const (
 type bridgedCall struct {
 	run              *callBridgeRun
 	id, peer         string
+	video            bool
 	log              zerolog.Logger
 	phase            callPhase
 	started          time.Time
@@ -63,6 +64,9 @@ type bridgedCall struct {
 
 // start reserves the slot synchronously so two simultaneous offers can't win.
 func (r *callBridgeRun) start(peer string, offer callmedia.IncomingCall) bool {
+	return r.startDirect(peer, offer, r.cfg.Video && offer != nil && offer.IsVideo())
+}
+func (r *callBridgeRun) startDirect(peer string, offer callmedia.IncomingCall, video bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil {
@@ -83,7 +87,7 @@ func (r *callBridgeRun) start(peer string, offer callmedia.IncomingCall) bool {
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	r.current = cancel
-	c := &bridgedCall{run: r, id: uuid.NewString(), peer: peer, offer: offer}
+	c := &bridgedCall{run: r, id: uuid.NewString(), peer: peer, offer: offer, video: video}
 	c.log = r.log.With().Str("call_id", c.id).Bool("incoming", offer != nil).Logger()
 	r.workers.Go(func() {
 		defer func() {
@@ -172,7 +176,7 @@ func (c *bridgedCall) runCall(ctx context.Context) {
 		}
 		return
 	}
-	c.ring, err = c.run.mx.Ring(mctx, c.room)
+	c.ring, err = c.ringMatrix(mctx)
 	if err != nil || c.ring == nil {
 		c.log.Debug().Err(err).Msg("Failed to ring Matrix")
 		return
@@ -197,10 +201,10 @@ func (c *bridgedCall) runCall(ctx context.Context) {
 			return
 		}
 		c.transition(answeringWA)
-		c.whatsapp, err = c.offer.Answer(wctx)
+		c.whatsapp, err = c.answerWA(wctx)
 	} else {
 		c.transition(ringingWA)
-		c.out, err = c.run.wa.Place(wctx, c.peer)
+		c.out, err = c.placeWA(wctx)
 		if err != nil || c.out == nil || !c.persist(wctx, c.out) || wctx.Err() != nil {
 			return
 		}
@@ -213,6 +217,7 @@ func (c *bridgedCall) runCall(ctx context.Context) {
 	stop()
 	c.started = time.Now()
 	c.transition(bridged)
+	defer c.startVideo(ctx)()
 	pumpCallAudio(ctx, c.matrix, c.whatsapp)
 }
 

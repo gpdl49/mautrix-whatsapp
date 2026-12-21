@@ -18,6 +18,9 @@ import (
 )
 
 type CallBridgeConfig struct {
+	Video                bool          `yaml:"video"`
+	VideoEncoders        int           `yaml:"video_encoders"`
+	VideoHeight          int           `yaml:"video_height"`
 	Enabled              bool          `yaml:"enabled"`
 	RingTimeout          time.Duration `yaml:"ring_timeout"`
 	CleanupRetryInterval time.Duration `yaml:"cleanup_retry_interval"`
@@ -26,6 +29,9 @@ type CallBridgeConfig struct {
 
 func upgradeCallBridgeConfig(h up.Helper) {
 	h.Copy(up.Bool, "call_bridge", "enabled")
+	h.Copy(up.Bool, "call_bridge", "video")
+	h.Copy(up.Int, "call_bridge", "video_encoders")
+	h.Copy(up.Int, "call_bridge", "video_height")
 	h.Copy(up.Str|up.Int, "call_bridge", "ring_timeout")
 	h.Copy(up.Str|up.Int, "call_bridge", "cleanup_retry_interval")
 	h.Copy(up.Str|up.Null, "call_bridge", "authoriser_url")
@@ -36,6 +42,15 @@ func (c *Config) postProcessCalls() error {
 		return err
 	}
 	cfg := &c.CallBridge
+	if cfg.VideoEncoders == 0 {
+		cfg.VideoEncoders = 2
+	}
+	if cfg.VideoHeight == 0 {
+		cfg.VideoHeight = 480
+	}
+	if cfg.Video && (cfg.VideoEncoders < 1 || (cfg.VideoHeight != 480 && cfg.VideoHeight != 720)) {
+		return errors.New("call_bridge video requires positive video_encoders and video_height of 480 or 720")
+	}
 	if cfg.RingTimeout == 0 {
 		cfg.RingTimeout = 45 * time.Second
 	}
@@ -59,7 +74,7 @@ var cmdCallBridge = &commands.FullHandler{
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionGeneral,
 		Description: "Manage bridged voice calls or call the contact in this DM.",
-		Args:        "[_login ID_] <on|off|show|call>",
+		Args:        "[_login ID_] <on|off|show|call|video>",
 	},
 }
 
@@ -86,7 +101,7 @@ func fnCallBridge(ce *commands.Event) {
 	}
 	args := ce.Args
 	if len(args) == 0 {
-		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call>`")
+		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call|video>`")
 		return
 	}
 	owned := ce.User.GetUserLoginIDs()
@@ -108,7 +123,7 @@ func fnCallBridge(ce *commands.Event) {
 		args = args[1:]
 	}
 	if len(args) != 1 {
-		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call>`")
+		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call|video>`")
 		return
 	}
 	login := ce.Bridge.GetCachedUserLoginByID(loginID)
@@ -134,7 +149,11 @@ func fnCallBridge(ce *commands.Event) {
 		fallthrough
 	case "show":
 		ce.Reply("Call bridge for %s is %s.", callReplyAccount(login), wa.callStatus(ce))
-	case "call":
+	case "call", "video":
+		if sub == "video" && !wa.Main.Config.CallBridge.Video {
+			ce.Reply("Video calling is disabled.")
+			return
+		}
 		if ce.Portal == nil || ce.Portal.RoomType != database.RoomTypeDM || receiver != loginID {
 			ce.Reply("Use this command in a WhatsApp DM owned by that login.")
 			return
@@ -149,12 +168,12 @@ func fnCallBridge(ce *commands.Event) {
 			ce.Reply("Call bridge must be active and connected for this login.")
 			return
 		}
-		if !r.start(peer.ToNonAD().String(), nil) {
+		if !r.startDirect(peer.ToNonAD().String(), nil, sub == "video") {
 			ce.Reply("This login is busy or disconnected.")
 			return
 		}
 		ce.Reply("Join the Matrix call to dial the WhatsApp contact.")
 	default:
-		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call>`")
+		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call|video>`")
 	}
 }

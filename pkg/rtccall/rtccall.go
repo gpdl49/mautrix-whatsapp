@@ -92,11 +92,16 @@ func New(cfg Config) *Client {
 
 // Ring implements callmedia.MatrixCalls.
 func (c *Client) Ring(ctx context.Context, req callmedia.RingRequest) (callmedia.MatrixCall, error) {
+	return c.ring(ctx, req, false)
+}
+
+func (c *Client) ring(ctx context.Context, req callmedia.RingRequest, initialVideo bool) (callmedia.MatrixCall, error) {
 	key := callKey{id.RoomID(req.RoomID), id.UserID(req.ParticipantMXID)}
 	if key.room == "" || key.user == "" || req.TargetMXID == "" || req.TargetMXID == req.ParticipantMXID {
 		return nil, errors.New("rtccall: incomplete ring request")
 	}
 	k := newCall(c, key, id.UserID(req.TargetMXID))
+	k.initialVideo = initialVideo
 	c.mu.Lock()
 	if c.calls[key] != nil {
 		c.mu.Unlock()
