@@ -30,6 +30,7 @@ type client struct {
 	active   *call
 	closed   bool
 	stale    []byte
+	groups   groupSetup
 }
 
 // New adds one ordinary event listener. Construction is safe before
@@ -140,6 +141,9 @@ func (l *client) handle(evt any) {
 	c = l.active
 	bound := c != nil && c.bound
 	l.mu.Unlock()
+	if l.handleGroup(evt, c, bound) {
+		return
+	}
 	switch ev := evt.(type) {
 	case *events.Disconnected, *events.StreamError, *events.ManualLoginReconnect, events.PermanentDisconnect:
 		if c != nil {
@@ -154,7 +158,7 @@ func (l *client) handle(evt any) {
 			go l.EndStale(context.Background(), stale)
 		}
 	case *events.CallOffer:
-		if ev.Data == nil || ev.CallID == "" || !ev.GroupJID.IsEmpty() {
+		if ev.Data == nil || ev.CallID == "" {
 			return
 		}
 		attrs := ev.Data.AttrGetter()

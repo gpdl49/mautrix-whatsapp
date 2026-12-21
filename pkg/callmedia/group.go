@@ -1,6 +1,13 @@
 package callmedia
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrGroupHasCall is returned by WaitAnswered when WhatsApp refused a new call
+// because the group is already in one.
+var ErrGroupHasCall = errors.New("the group already has a call")
 
 // Group calls are an optional extension. The glue finds them with a type
 // assertion on a WhatsAppCalls, so 1:1-only implementations need no change.

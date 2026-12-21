@@ -37,14 +37,22 @@ type call struct {
 	in, out                       pcm
 	samplesIn, framesOut, audible atomic.Uint64
 	ackCode                       atomic.Int64
+
+	group *groupState // nil in a 1:1 call
 }
 
 func (c *call) ID() string             { return c.route.ID }
 func (c *call) PeerJID() string        { return c.route.Creator.ToNonAD().String() }
 func (c *call) IsVideo() bool          { return c.video }
-func (c *call) RecoveryData() []byte   { data, _ := json.Marshal(c.route); return data }
 func (c *call) Done() <-chan struct{}  { return c.done }
 func (c *call) Ended() <-chan struct{} { return c.ended }
+func (c *call) RecoveryData() []byte {
+	if c.onlyRang() {
+		data, _ := json.Marshal(ringingRecovery{Ringing: true})
+		return data
+	}
+	return c.routeData()
+}
 func (c *call) EndReason() string {
 	c.login.mu.Lock()
 	defer c.login.mu.Unlock()
@@ -63,6 +71,9 @@ func (c *call) attach(raw *mc.Call, route mc.Route) bool {
 		route.Creator = route.To
 	}
 	c.route, c.answer, c.bound = route, raw.AnswerAudio, true
+	if c.group != nil {
+		c.group.raw = raw
+	}
 	raw.Receive(mc.SinkFunc(c.receive))
 	raw.Play(source{c})
 	raw.OnReady(func() { c.progress(false) })
@@ -222,13 +233,14 @@ func (c *call) end(ctx context.Context, reason string, notify bool) (err error) 
 		return nil
 	}
 	c.direct.Stop(c.ID(), reason)
-	if !notify {
+	if !notify || c.onlyRang() {
 		return nil
 	}
 	reject := c.incoming && !c.accepted && !c.answering
 	if reason == "rejected" && !c.accepted {
 		reject = true
 	}
+	reject = reject && c.group == nil
 	route := c.route
 	if !c.answeredBy.IsEmpty() {
 		route.To, route.Devices = c.answeredBy, nil
@@ -267,7 +279,7 @@ func (c *call) report(err error) {
 	if ms := s.FirstAudio.Load(); ms != 0 {
 		first = ms - c.started.UnixMilli()
 	}
-	c.login.log.Info().Str("call_ref", callRef(c.ID())).Bool("incoming", c.incoming).Bool("video_offer", c.video).
+	c.login.log.Info().Str("call_ref", callRef(c.ID())).Bool("incoming", c.incoming).Bool("video_offer", c.video).Bool("group", c.group != nil).
 		Str("reason", c.reason).Bool("end_signal_failed", err != nil).
 		Int64("duration_ms", time.Since(c.started).Milliseconds()).Int64("first_audio_ms", first).
 		Bool("accepted", c.accepted).Bool("relay_selected", s.RelaySelected.Load()).
@@ -275,7 +287,7 @@ func (c *call) report(err error) {
 		Int64("ack_error", c.ackCode.Load()).Uint64("relay_packets_in", s.RelayIn.Load()).
 		Uint64("rtp_packets_in", s.RTPIn.Load()).Uint64("audio_packets_in", s.AudioIn.Load()).
 		Uint64("audio_packets_out", s.AudioOut.Load()).Uint64("decode_failures", s.DecodeFailures.Load()).
-		Uint64("send_failures", s.SendFailures.Load()).Uint64("frames_in", c.samplesIn.Load()/samples).
+		Uint64("send_failures", s.SendFailures.Load()).Uint64("epochs_missed", s.EpochsMissed.Load()).Uint64("frames_in", c.samplesIn.Load()/samples).
 		Uint64("frames_out", c.framesOut.Load()).Uint64("audible_chunks_in", c.audible.Load()).
 		Uint64("samples_dropped_in", c.in.dropped.Load()).Uint64("samples_dropped_out", c.out.dropped.Load()).
 		Msg("WhatsApp call ended")
