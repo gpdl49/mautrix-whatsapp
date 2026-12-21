@@ -118,7 +118,7 @@ func fnGroupCall(ce *commands.Event) {
 		}
 		ce.Reply("Calls in this group no longer ring in Matrix for %s.", groupCallAccount(ce, login))
 	case cmd == "ring on":
-		if _, problem := wa.groupMembers(ce.Ctx, group); problem != "" {
+		if _, problem := groupMembers(ce.Ctx, wa, group); problem != "" {
 			ce.Reply(problem)
 			return
 		}
@@ -136,7 +136,7 @@ func fnGroupCall(ce *commands.Event) {
 			ce.Reply("Call bridge must be active and connected for this login.")
 			return
 		}
-		members, problem := wa.groupMembers(ce.Ctx, group)
+		members, problem := groupMembers(ce.Ctx, wa, group)
 		if problem == "" {
 			problem = checkGroupStart(len(members), r.cfg.GroupCalls.ConfirmAbove, args[1:])
 		}
@@ -155,7 +155,8 @@ func fnGroupCall(ce *commands.Event) {
 	}
 }
 
-func (wa *WhatsAppClient) groupMembers(ctx context.Context, group types.JID) (members []string, problem string) {
+// A variable so that tests can stand in for WhatsApp.
+var groupMembers = func(ctx context.Context, wa *WhatsAppClient, group types.JID) (members []string, problem string) {
 	cli := wa.Client
 	if cli == nil || !cli.IsLoggedIn() {
 		return nil, "This login is not connected."

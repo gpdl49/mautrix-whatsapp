@@ -1,3 +1,5 @@
+//lint:file-ignore SA1019 Call signalling is only reachable through DangerousInternals.
+
 package wacall
 
 import (
@@ -10,10 +12,11 @@ import (
 	"time"
 
 	mc "github.com/purpshell/meowcaller"
-	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+
+	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 )
 
 var (

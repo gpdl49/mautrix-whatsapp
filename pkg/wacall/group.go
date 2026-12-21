@@ -8,9 +8,10 @@ import (
 
 	mc "github.com/purpshell/meowcaller"
 	"github.com/purpshell/meowcaller/signaling"
-	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+
+	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 )
 
 const (
