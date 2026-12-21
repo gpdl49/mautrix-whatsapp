@@ -10,8 +10,9 @@ import (
 	"time"
 
 	mc "github.com/purpshell/meowcaller"
-	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 	"go.mau.fi/whatsmeow/types"
+
+	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
 )
 
 var errPanic = errors.New("wacall: recovered call engine panic")

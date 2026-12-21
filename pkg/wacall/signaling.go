@@ -1,3 +1,5 @@
+//lint:file-ignore SA1019 Call signalling is only reachable through DangerousInternals.
+
 package wacall
 
 import (
