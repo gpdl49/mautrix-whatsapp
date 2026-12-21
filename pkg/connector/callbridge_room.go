@@ -3,12 +3,15 @@ package connector
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/appservice"
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -123,11 +126,72 @@ func (wa *WhatsAppClient) openBridgeRoom(ctx context.Context, peer string) (req 
 	if err = dp.EnsureJoined(ctx, room); err != nil {
 		return
 	}
+	wa.Main.markCallDirect(ctx, dp, room, ghost.GetMXID())
 	state, err := client.State(ctx, room)
 	if err != nil {
 		return req, err
 	}
 	return req, checkBridgeRoom(state, br.Bot.GetMXID(), ghost.GetMXID(), dp.GetMXID())
+}
+
+// Element only shows an incoming voice call in rooms listed in m.direct, and
+// "Group call started" elsewhere. The call works either way, so don't fail it.
+func (wc *WhatsAppConnector) markCallDirect(ctx context.Context, dp bridgev2.MatrixAPI, room id.RoomID, ghost id.UserID) {
+	marker, ok := dp.(bridgev2.MarkAsDMMatrixAPI)
+	if !ok {
+		return
+	}
+	wc.callDirectLock.Lock()
+	defer wc.callDirectLock.Unlock()
+	if err := marker.MarkAsDM(ctx, room, ghost); err != nil {
+		zerolog.Ctx(ctx).Warn().Msg("Could not mark the call room as a direct chat")
+		zerolog.Ctx(ctx).Debug().Err(err).Msg("Direct chat update failed")
+	}
+}
+
+// Drop the finished room again, or the list grows with every call and clients
+// may open the dead room instead of the contact's portal.
+func (wc *WhatsAppConnector) unmarkCallDirect(ctx context.Context, req callmedia.RingRequest) {
+	user, err := wc.Bridge.GetExistingUserByMXID(ctx, id.UserID(req.TargetMXID))
+	if err != nil || user == nil {
+		return
+	}
+	dp, ok := user.DoublePuppet(ctx).(callRoomIntent)
+	if !ok {
+		return
+	}
+	wc.callDirectLock.Lock()
+	defer wc.callDirectLock.Unlock()
+	if err = removeDirectChat(ctx, dp.Matrix().Client, id.RoomID(req.RoomID)); err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Msg("Could not remove the call room from direct chats")
+	}
+}
+
+func removeDirectChat(ctx context.Context, user *mautrix.Client, room id.RoomID) error {
+	var chats event.DirectChatsEventContent
+	err := user.GetAccountData(ctx, event.AccountDataDirectChats.Type, &chats)
+	if errors.Is(err, mautrix.MNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	changed := false
+	for mxid, rooms := range chats {
+		if !slices.Contains(rooms, room) {
+			continue
+		}
+		changed = true
+		rooms = slices.DeleteFunc(rooms, func(r id.RoomID) bool { return r == room })
+		if len(rooms) == 0 {
+			delete(chats, mxid)
+		} else {
+			chats[mxid] = rooms
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return user.SetAccountData(ctx, event.AccountDataDirectChats.Type, &chats)
 }
 
 var errEncryptedCallRoom = errors.New("homeserver forced encryption in the call room")
@@ -194,6 +258,7 @@ func (wc *WhatsAppConnector) deleteBridgeRoom(ctx context.Context, req callmedia
 	if err := emptyBridgeRoom(ctx, bot.Matrix().Client, id.RoomID(req.RoomID)); err != nil {
 		return err
 	}
+	wc.unmarkCallDirect(ctx, req)
 	return wc.callDB.dropRoom(ctx, req.RoomID)
 }
 
