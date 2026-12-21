@@ -32,6 +32,27 @@ attempts one stale terminate on reconnect. A new instance needs the saved
 data. An ack confirms server response only. Whether WhatsApp honours a
 terminate across sessions needs a live check.
 
+## Group calls
+
+The same instance implements `callmedia.GroupCalls`. Without `OnGroup` it ignores
+group calls. With it, `Wanted` decides per group, synchronously and before anything
+is acknowledged, so an unwanted group is untouched.
+
+An offer calls `Ring`. An announcement without an offer calls `Unanswerable` after
+5 seconds. `Reject`, a timeout, `Close` or a disconnect before joining sends nothing
+to WhatsApp, since a reject would be an explicit decline. Until then `RecoveryData`
+only marks a ringing call, and `EndStale` does nothing with it. Store
+`JoinRecoveryData` before `Answer`, so that a restart leaves the call.
+
+`PlaceGroup` rings the given members, without the login's own account, and needs two
+to 31 who can be reached. WhatsApp may refuse some of them and still start the call. If the
+group already has a call, `WaitAnswered` returns `ErrGroupHasCall`.
+
+A joined call ends with reason `alone` after 60 seconds with nobody else connected.
+Info logs carry only a `group` flag and `epochs_missed`, the key changes we could not
+read. A rising `decode_failures` with `epochs_missed` above 0 means someone's audio
+can't be decrypted.
+
 ## Media and observability
 
 Allow outbound IPv4 UDP to the endpoints and ports advertised in WhatsApp

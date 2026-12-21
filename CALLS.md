@@ -1,6 +1,7 @@
 # Bridged WhatsApp voice calls (work in progress)
 
 A homestacks fork feature. Audio-only 1:1 calls between WhatsApp and Element, in both directions.
+Audio in WhatsApp group calls is an add-on with its own switch, see [Group calls](#group-calls).
 
 ## Shape
 
@@ -67,7 +68,8 @@ A second incoming offer is declined as busy. While active, the login bypasses
 the legacy 1:1 auto-decline and call-start notice. If room setup or Matrix ringing
 fails, the worker rejects the offer once and uses that login's configured
 auto-reply, including cooldown. A missed ring, phone answer or failure after the
-user joins does not send that text. Group handling is unchanged. Call summaries
+user joins does not send that text. Group calls are left alone unless
+[turned on](#group-calls). Call summaries
 go to the DM. A random `call_id` ties together state changes and debug records for
 both network IDs.
 
@@ -105,3 +107,87 @@ members and pending invites, then leaves last. This empties the room without a
 Synapse admin token. Server history retention still applies. Failed cleanup retries
 every `cleanup_retry_interval` and at restart. A crash or lost response between
 server-side room creation and recording the returned ID can still strand a room.
+
+## Group calls
+
+Off by default. A group call is bridged only if `call_bridge.group_calls.enabled` is
+true, the login has opted in to the call bridge, and that login has either turned on
+ringing for the group or asked for the call.
+
+```yaml
+call_bridge:
+    group_calls:
+        enabled: false
+        confirm_above: 5
+```
+
+In the group's portal:
+
+| Command | Effect |
+|---|---|
+| `!wa group-call ring on` / `ring off` | Whether incoming calls in this group ring in Matrix, for one login. Off by default. |
+| `!wa group-call show` | The setting, and who is connected during a call. Contact names only. |
+| `!wa group-call start` | Ring yourself in Matrix, then everyone in the group once you have joined. |
+| `!wa group-call start <number>` | The same for more people than `confirm_above` (0 means always). The number must match the group's current size. |
+
+A login ID can come first, as in `!wa group-call 15550000001 show`. Only the login's
+owner can use it. A call needs 2 to 31 other people, fixed when the command is given.
+
+### How it looks in Matrix
+
+One participant, the bridge bot, carries everyone's audio mixed together. The room is
+"WhatsApp group call: <group>" and holds only the bot and the login's owner, even if
+others in the portal use the bridge. One ghost per person would show who is speaking,
+but needs a LiveKit connection and call membership for each, and changes to them as
+people come and go. `callmedia.GroupLeg.Participants` already gives stable IDs, and
+the engine decodes each person separately, so a later optional interface can add it.
+
+Notices go to the owner's management room, because the portal can have other readers.
+
+### Not answering
+
+Not answering sends nothing to WhatsApp, so the call goes on for the others and your
+phone keeps ringing. The same holds if the login is busy, room setup fails or the bridge
+restarts while ringing. No auto-reply is sent. The auto-reply's
+`include_group_calls` declines calls, so it skips groups that ring in Matrix.
+
+The recovery record is empty of actions while a call rings. It is replaced just before
+joining, so a restart leaves a call the bridge had joined. If that write fails the bridge
+does not join.
+
+### Coexistence and limits
+
+- One call per login, 1:1 or group. A second group offer is ignored, not declined.
+- The bridge leaves a joined call after 60 seconds with nobody else in it.
+- WhatsApp sometimes only announces a group call to linked devices. That can't be
+  answered. In a group with ringing on, the owner gets a notice instead.
+- Calls with several people but no group never ring. A 1:1 call that someone turns into a
+  group call is not followed.
+- Joining a call that rang here works while it is still going. There is no command to join
+  one that never rang here.
+- Call links and waiting rooms are out.
+- Audio only. A video call is joined without sending video.
+
+The opt-ins are in `homestacks_call_group`, versioned in `homestacks_call_group_version`,
+and are deleted with the login. Both tables are created only once the switch is on.
+
+### What video would need
+
+The call must be accepted with `<video>`, which already happens for video offers, and
+video subscriptions must follow the roster as audio ones do. The engine has per-person
+frames in `OnParticipantVideoFrame`. The choice is one track per person, or one track
+that follows the speaker as upstream's 91eff85 does. The 1:1 video work covers the codec,
+keyframe requests and LiveKit track, but its interface needs a participant ID.
+
+### Unproven against WhatsApp
+
+Tested only with a simulated service and relay. A live test should establish:
+
+- whether these logins get real offers or only announcements;
+- whether WhatsApp accepts our typed acknowledgement followed by whatsmeow's generic one;
+- whether the creator hanging up ends the call for the others;
+- key changes and relay moves with real phones.
+
+The incoming routing and group dialling started from ideas in upstream's unmerged
+`rajeh/calls` branch (8521def, 9b5c322). The wire behaviour follows the notes in
+[whatsapp-rust #1602](https://github.com/oxidezap/whatsapp-rust/pull/1602).

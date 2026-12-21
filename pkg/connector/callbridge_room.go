@@ -9,6 +9,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/appservice"
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -60,13 +61,12 @@ func (wa *WhatsAppClient) callPeer(ctx context.Context, peer string) (pn, lid, d
 
 func (wa *WhatsAppClient) openBridgeRoom(ctx context.Context, peer string) (req callmedia.RingRequest, err error) {
 	br := wa.Main.Bridge
-	bot, ok := br.Bot.(callRoomIntent)
-	if !ok {
-		return req, errors.New("call rooms need an appservice bot")
-	}
 	dp := wa.UserLogin.User.DoublePuppet(ctx)
 	if dp == nil || dp.GetMXID() != wa.UserLogin.UserMXID {
 		return req, errors.New("call rooms require double puppeting")
+	}
+	if group, ok := groupJID(peer); ok {
+		return wa.openGroupRoom(ctx, group, dp)
 	}
 	pn, lid, dm := wa.callPeer(ctx, peer)
 	if dm.IsEmpty() {
@@ -92,7 +92,17 @@ func (wa *WhatsAppClient) openBridgeRoom(ctx context.Context, peer string) (req 
 	if name == "" {
 		name = "WhatsApp contact"
 	}
+	return wa.createBridgeRoom(ctx, "WhatsApp call with "+name, ghost, dp)
+}
 
+// createBridgeRoom makes a room for the user and the ghost sending the call's
+// audio. That may be the bridge bot itself, which is always in the room.
+func (wa *WhatsAppClient) createBridgeRoom(ctx context.Context, name string, ghost, dp bridgev2.MatrixAPI) (req callmedia.RingRequest, err error) {
+	br := wa.Main.Bridge
+	bot, ok := br.Bot.(callRoomIntent)
+	if !ok {
+		return req, errors.New("call rooms need an appservice bot")
+	}
 	// ASIntent.CreateRoom unconditionally adds encryption when the bridge
 	// default is on. Use the bot client directly. Keep the request alive long
 	// enough to record a late room ID even if the caller hangs up.
@@ -102,7 +112,7 @@ func (wa *WhatsAppClient) openBridgeRoom(ctx context.Context, peer string) (req 
 	}
 	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	resp, err := client.CreateRoom(createCtx, bridgeRoomRequest("WhatsApp call with "+name))
+	resp, err := client.CreateRoom(createCtx, bridgeRoomRequest(name))
 	if err != nil {
 		return req, err
 	}
@@ -113,12 +123,17 @@ func (wa *WhatsAppClient) openBridgeRoom(ctx context.Context, peer string) (req 
 	}
 	// Returning req even on error transfers cleanup to the call worker.
 	for _, member := range []id.UserID{ghost.GetMXID(), dp.GetMXID()} {
+		if member == br.Bot.GetMXID() {
+			continue
+		}
 		if err = br.Bot.EnsureInvited(ctx, room, member); err != nil {
 			return
 		}
 	}
-	if err = ghost.EnsureJoined(ctx, room); err != nil {
-		return
+	if ghost.GetMXID() != br.Bot.GetMXID() {
+		if err = ghost.EnsureJoined(ctx, room); err != nil {
+			return
+		}
 	}
 	if err = dp.EnsureJoined(ctx, room); err != nil {
 		return
@@ -127,6 +142,9 @@ func (wa *WhatsAppClient) openBridgeRoom(ctx context.Context, peer string) (req 
 	if err != nil {
 		return req, err
 	}
+	if ghost.GetMXID() == br.Bot.GetMXID() {
+		return req, checkCallRoom(state, br.Bot.GetMXID(), dp.GetMXID())
+	}
 	return req, checkBridgeRoom(state, br.Bot.GetMXID(), ghost.GetMXID(), dp.GetMXID())
 }
 
@@ -134,6 +152,16 @@ var errEncryptedCallRoom = errors.New("homeserver forced encryption in the call 
 
 // Synapse can force encryption even with no encryption in initial_state.
 func checkBridgeRoom(state mautrix.RoomStateMap, bot, ghost, user id.UserID) error {
+	if err := checkCallRoom(state, bot, ghost, user); err != nil {
+		return err
+	}
+	if bot == ghost || bot == user || ghost == user {
+		return errors.New("missing member in call room")
+	}
+	return nil
+}
+
+func checkCallRoom(state mautrix.RoomStateMap, members ...id.UserID) error {
 	join := state[event.StateJoinRules][""]
 	if len(state[event.StateEncryption]) != 0 {
 		return errEncryptedCallRoom
@@ -141,7 +169,10 @@ func checkBridgeRoom(state mautrix.RoomStateMap, bot, ghost, user id.UserID) err
 	if join == nil || join.Content.AsJoinRules().JoinRule != event.JoinRuleInvite {
 		return errors.New("call room must be unencrypted and invite-only")
 	}
-	want := map[id.UserID]bool{bot: true, ghost: true, user: true}
+	want := make(map[id.UserID]bool)
+	for _, member := range members {
+		want[member] = true
+	}
 	for mxid, member := range state[event.StateMember] {
 		if member.Content.AsMember().Membership == event.MembershipJoin {
 			if !want[id.UserID(mxid)] {
@@ -150,7 +181,7 @@ func checkBridgeRoom(state mautrix.RoomStateMap, bot, ghost, user id.UserID) err
 			delete(want, id.UserID(mxid))
 		}
 	}
-	if len(want) != 0 || bot == ghost || bot == user || ghost == user {
+	if len(want) != 0 {
 		return errors.New("missing member in call room")
 	}
 	return nil

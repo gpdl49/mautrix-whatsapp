@@ -49,7 +49,8 @@ import (
 )
 
 type WhatsAppConnector struct {
-	callDB *callBridgeStore // homestacks: call bridge
+	callDB     *callBridgeStore // homestacks: call bridge
+	callGroups *callGroupStore  // homestacks: group calls
 
 	Bridge      *bridgev2.Bridge
 	Config      Config
@@ -115,7 +116,7 @@ func (wa *WhatsAppConnector) Init(bridge *bridgev2.Bridge) {
 	wa.MsgConv.DB = wa.DB
 	wa.Bridge.Commands.(*commands.Processor).AddHandlers(
 		cmdAccept, cmdSync, cmdResetAppState, cmdInviteLink, cmdResolveLink, cmdJoin,
-		cmdCallReply, cmdCall, cmdCallBridge, // homestacks: call auto-reply, outgoing invites and call bridge
+		cmdCallReply, cmdCall, cmdCallBridge, cmdGroupCall, // homestacks: call auto-reply, outgoing invites and call bridge
 	)
 	wa.mediaEditCache = make(MediaEditCache)
 	wa.unmigratedDMs = exsync.NewSet[networkid.PortalKey]()

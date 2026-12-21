@@ -18,4 +18,11 @@ engine_{ended_notice,own_relaylatency,relay_close}_test.go, session_test.go
 and signaling/stanza_test.go. Run go mod tidy here, record the new revision,
 then replay the separate local patches following the import commit. Run
 go test -race ./... here and rerun the bridge checks including pkg/wacall.
+
+Local group call patch: direct_group.go and direct_group_test.go add group calls
+to the Direct path. Its hooks are the group field, the handleGroup call and
+Stats.EpochsMissed in direct.go, the syncGroupReceivers call in engine_media.go,
+re-allocation when the participant list changes in engine_group_relay.go, and the
+optional participant state in signaling/group.go.
+
 The root go.mod replace and Dockerfile COPY include the library in the build.

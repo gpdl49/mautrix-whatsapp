@@ -29,6 +29,7 @@ type callBridgeRun struct {
 	remove   func(context.Context, callmedia.RingRequest) error
 	notice   func(string, string, string)
 	fallback func(context.Context, callmedia.IncomingCall)
+	groups   *groupRun
 
 	mu      sync.Mutex
 	current context.CancelFunc
@@ -59,10 +60,16 @@ type bridgedCall struct {
 	out              callmedia.OutgoingCall
 	ring             callmedia.MatrixCall
 	matrix, whatsapp callmedia.Leg
+	members          []string // to ring in an outgoing group call
+	failure          error
 }
 
 // start reserves the slot synchronously so two simultaneous offers can't win.
 func (r *callBridgeRun) start(peer string, offer callmedia.IncomingCall) bool {
+	return r.launch(peer, offer, nil)
+}
+
+func (r *callBridgeRun) launch(peer string, offer callmedia.IncomingCall, members []string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil {
@@ -83,7 +90,7 @@ func (r *callBridgeRun) start(peer string, offer callmedia.IncomingCall) bool {
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	r.current = cancel
-	c := &bridgedCall{run: r, id: uuid.NewString(), peer: peer, offer: offer}
+	c := &bridgedCall{run: r, id: uuid.NewString(), peer: peer, offer: offer, members: members}
 	c.log = r.log.With().Str("call_id", c.id).Bool("incoming", offer != nil).Logger()
 	r.workers.Go(func() {
 		defer func() {
@@ -193,26 +200,29 @@ func (c *bridgedCall) runCall(ctx context.Context) {
 		return
 	}
 	if c.offer != nil {
-		if isEnded(c.offer.Ended()) {
+		if isEnded(c.offer.Ended()) || !c.joining(wctx) {
 			return
 		}
 		c.transition(answeringWA)
 		c.whatsapp, err = c.offer.Answer(wctx)
 	} else {
 		c.transition(ringingWA)
-		c.out, err = c.run.wa.Place(wctx, c.peer)
+		c.out, err = c.place(wctx)
+		c.failure = err
 		if err != nil || c.out == nil || !c.persist(wctx, c.out) || wctx.Err() != nil {
 			return
 		}
 		c.whatsapp, err = c.out.WaitAnswered(wctx)
 	}
 	if err != nil || c.whatsapp == nil || wctx.Err() != nil {
+		c.failure = err
 		return
 	}
 	timeout()
 	stop()
 	c.started = time.Now()
 	c.transition(bridged)
+	defer c.run.groups.during(c.peer, c.whatsapp)()
 	pumpCallAudio(ctx, c.matrix, c.whatsapp)
 }
 
@@ -297,7 +307,7 @@ func (c *bridgedCall) finish(ctx context.Context) {
 		body = "WhatsApp call ended (" + duration.String() + ")."
 	}
 	c.log.Info().Str("last_phase", string(phase)).Msg("Call ended")
-	c.run.notice(c.id, c.peer, body)
+	c.run.notice(c.id, c.peer, c.summary(body, c.failure))
 }
 
 // Both legs pace reads and bound writes (drop oldest). Don't queue frames
