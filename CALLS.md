@@ -32,3 +32,76 @@ WhatsApp ⇄ pkg/wacall ⇄ callmedia.Leg ⇄ pkg/connector/callbridge*.go ⇄ c
 - **Either side ending ends both.** No path may leave a WhatsApp call or a Matrix membership open,
   including a bridge restart.
 - One bridged call at a time per login. Audio only; video offers are answered as audio.
+
+## Connector and operations
+
+The network configuration has a master switch and separate opt-in for each login.
+
+```yaml
+call_bridge:
+    enabled: false
+    ring_timeout: 45s
+    cleanup_retry_interval: 10m
+    authoriser_url: ""
+```
+
+Setting `enabled` to true permits opt-in. It never enrolls a login. False disables
+even previously opted-in logins on startup. Their preferences survive. This differs
+from `call_auto_reply.enabled`, which supplies a default for every login. The optional
+authoriser override takes an HTTPS URL. The parent integration supplies the two
+adapter constructors in `callbridge_login.go`. An absent adapter leaves the existing
+WhatsApp offer handling in place.
+
+Use `!wa call-bridge [login ID] on|off|show` in the bot DM or a portal. The optional
+login ID accepts a leading plus. Without it the portal receiver or sole login wins.
+An ambiguous command lists the logins and their status. On attaches immediately to
+a running client or on its next connection. Off cancels the call and detaches the
+adapter. In a WhatsApp DM, `!wa call-bridge call` dials through that DM's login only.
+The older `!wa call` still sends an invite link.
+
+The call worker reserves one slot per login. Each side gets its own ring timeout,
+including setup. There is no limit on connected duration. The first successful
+Matrix media connection allows WhatsApp answer or dial. Each reader feeds the
+other leg's bounded writer directly. Either disconnect cancels both readers.
+A second incoming offer is declined as busy. While active, the login bypasses
+the legacy 1:1 auto-decline and call-start notice. If room setup or Matrix ringing
+fails, the worker rejects the offer once and uses that login's configured
+auto-reply, including cooldown. A missed ring, phone answer or failure after the
+user joins does not send that text. Group handling is unchanged. Call summaries
+go to the DM. A random `call_id` ties together state changes and debug records for
+both network IDs.
+
+### Call room requirements
+
+The bot creates a non-federated private room and invites the local ghost and
+the local user. The ghost joins as an appservice user and the user joins through
+double puppeting. The bot retains invite and moderation privileges. The power
+level override omits `users`, preserving the default creator grant on older
+rooms and respecting the v12 ban on explicit creator entries. Both RTC membership
+event types are writable at level zero.
+
+In mautrix-go v0.34.0, `ASIntent.CreateRoom` injects encryption when
+`encryption.default` is true. These rooms use the underlying bot client and leave
+portal encryption untouched. Synapse can independently force encryption for
+private rooms via [its encryption default](https://element-hq.github.io/synapse/latest/usage/configuration/config_documentation.html#encryption_enabled_by_default_for_room_type).
+The connector checks actual state before ringing and fails closed on encryption,
+unexpected members, missing joins or a non-invite join rule. Encrypted rooms
+produce an error log and follow the incoming fallback path.
+
+### Recovery
+
+The fork owns `homestacks_call_bridge_version` and three tables. The login opt-in
+in `homestacks_call_bridge_login` is revoked when the upstream login is deleted.
+`homestacks_call_bridge_wa` stores opaque recovery data as soon as an offer or
+outgoing handle is available. A connected adapter calls `EndStale` for rows from
+before attachment. Failed attempts are retried on reconnect. Rows older than four
+hours or belonging to disabled logins are discarded. No adapter is attached to
+recover a disabled login.
+
+`homestacks_call_bridge_room` records the room immediately after creation, before
+invitations. Every exit attempts removal, and startup sweeps previously recorded
+rooms even with calling disabled. The bot redacts residual RTC state, removes
+members and pending invites, then leaves last. This empties the room without a
+Synapse admin token. Server history retention still applies. Failed cleanup retries
+every `cleanup_retry_interval` and at restart. A crash or lost response between
+server-side room creation and recording the returned ID can still strand a room.

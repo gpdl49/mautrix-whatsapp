@@ -106,6 +106,8 @@ type resyncQueueItem struct {
 }
 
 type WhatsAppClient struct {
+	calls callBridgeBinding // homestacks: per-login call bridge
+
 	Main      *WhatsAppConnector
 	UserLogin *bridgev2.UserLogin
 	Client    *whatsmeow.Client
@@ -271,11 +273,13 @@ func (wa *WhatsAppClient) connect(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	wa.connectCalls(ctx, bridgeFactories) // homestacks: opt-in call bridge
 	wa.initMC()
 	wa.startLoops()
 	wa.Client.BackgroundEventCtx = wa.UserLogin.Log.WithContext(wa.Main.Bridge.BackgroundCtx)
 	zerolog.Ctx(ctx).Debug().Msg("Connecting to WhatsApp")
 	if err := wa.Client.ConnectContext(ctx); err != nil {
+		wa.disconnectCalls() // homestacks: call bridge
 		wa.closeMC()
 		wa.callStopLoops()
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to connect to WhatsApp")
@@ -431,6 +435,7 @@ func (wa *WhatsAppClient) callStopLoops() {
 }
 
 func (wa *WhatsAppClient) Disconnect() {
+	wa.disconnectCalls() // homestacks: call bridge
 	wa.closeMC()
 	wa.callStopLoops()
 	if cli := wa.Client; cli != nil {
@@ -439,6 +444,7 @@ func (wa *WhatsAppClient) Disconnect() {
 }
 
 func (wa *WhatsAppClient) LogoutRemote(ctx context.Context) {
+	wa.disconnectCalls() // homestacks: call bridge
 	if cli := wa.Client; cli != nil {
 		err := cli.Logout(ctx)
 		if err != nil {

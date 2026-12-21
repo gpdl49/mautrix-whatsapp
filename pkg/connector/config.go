@@ -55,6 +55,7 @@ type Config struct {
 	ResetUnrecoverableAppState  bool          `yaml:"reset_unrecoverable_app_state"`
 
 	AnimatedSticker msgconv.AnimatedStickerConfig `yaml:"animated_sticker"`
+	CallBridge      CallBridgeConfig              `yaml:"call_bridge"`     // homestacks: call bridge
 	CallAutoReply   CallAutoReplyConfig           `yaml:"call_auto_reply"` // homestacks: call auto-reply
 
 	HistorySync struct {
@@ -101,7 +102,7 @@ func (c *Config) PostProcess() error {
 	if err != nil {
 		return fmt.Errorf("failed to execute displayname template: %w", err)
 	}
-	return c.CallAutoReply.postProcess() // homestacks: call auto-reply
+	return c.postProcessCalls() // homestacks: call auto-reply and call bridge
 }
 
 func upgradeConfig(helper up.Helper) {
@@ -137,6 +138,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Int, "animated_sticker", "args", "width")
 	helper.Copy(up.Int, "animated_sticker", "args", "height")
 	helper.Copy(up.Int, "animated_sticker", "args", "fps")
+	upgradeCallBridgeConfig(helper)    // homestacks: call bridge
 	upgradeCallAutoReplyConfig(helper) // homestacks: call auto-reply
 
 	helper.Copy(up.Int, "history_sync", "max_initial_conversations")
@@ -211,6 +213,7 @@ func (wa *WhatsAppConnector) GetConfig() (string, any, up.Upgrader) {
 			{"call_start_notices"},
 			{"animated_sticker"},
 			{"history_sync"},
+			{"call_bridge"},     // homestacks: call bridge
 			{"call_auto_reply"}, // homestacks: call auto-reply
 		},
 		Base: ExampleConfig,
