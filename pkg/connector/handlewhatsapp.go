@@ -191,6 +191,7 @@ func (wa *WhatsAppClient) handleWAEvent(rawEvt any) (success bool) {
 		go wa.syncGhost(evt.JID, "business name event", nil)
 
 	case *events.Connected:
+		wa.callsConnected(true) // homestacks: call bridge
 		log.Debug().Msg("Connected to WhatsApp socket")
 		wa.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 		if wa.offlineSyncWaiter.Load() == nil {
@@ -233,6 +234,7 @@ func (wa *WhatsAppClient) handleWAEvent(rawEvt any) (success bool) {
 		wa.handleWALogout(ctx, evt.Reason, evt.OnConnect)
 		wa.notifyOfflineSyncWaiter(fmt.Errorf("logged out: %s", evt.Reason))
 	case *events.Disconnected:
+		wa.callsConnected(false) // homestacks: call bridge
 		// Don't send the normal transient disconnect state if we're already in a different transient disconnect state.
 		// TODO remove this if/when the phone offline state is moved to a sub-state of CONNECTED
 		if wa.UserLogin.BridgeState.GetPrev().Error != WAPhoneOffline && wa.PhoneRecentlySeen(false) {
@@ -660,7 +662,7 @@ func (wa *WhatsAppClient) handleWALogout(ctx context.Context, reason events.Conn
 const callEventMaxAge = 15 * time.Minute
 
 func (wa *WhatsAppClient) handleWACallStart(ctx context.Context, group, sender, senderAlt types.JID, id, callType string, ts time.Time) bool {
-	if !wa.Main.Config.CallStartNotices || time.Since(ts) > callEventMaxAge {
+	if !wa.Main.Config.CallStartNotices || time.Since(ts) > callEventMaxAge || wa.bridgingCall(group) { // homestacks: call bridge
 		return true
 	}
 	if sender.Server == types.DefaultUserServer && senderAlt.IsEmpty() {

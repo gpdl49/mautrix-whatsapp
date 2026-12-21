@@ -7,8 +7,19 @@ upstream merge conflicts.
 
 ## What the fork adds
 
-**Call auto-reply.** WhatsApp calls cannot be answered through the bridge. With
-`call_auto_reply.enabled: true` the bridge, on every incoming 1:1 call:
+**Bridged voice calls.** See [CALLS.md](CALLS.md) for the media adapters and
+connector. `call_bridge.enabled` defaults to false. True only permits opt-in via
+`!wa call-bridge [login ID] on`. False disables even opted-in logins. Use
+`off` or `show` to disable or inspect one login, and `!wa call-bridge call` in
+a WhatsApp DM to ring Matrix before dialing. Each login gets its own call slot.
+Calls use temporary, non-federated, unencrypted private rooms and require double
+puppeting. `ring_timeout` defaults to 45s per side and `cleanup_retry_interval`
+to 10m for failed room removals. Live calls have no duration limit. The optional
+`authoriser_url` overrides MatrixRTC discovery.
+
+**Call auto-reply.** With `call_auto_reply.enabled: true` the bridge defaults to
+replying on all logins. An active voice bridge only uses this for 1:1 calls if
+Matrix cannot be rung. For a normal incoming 1:1 auto-reply the bridge:
 
 1. declines the call (`whatsmeow.Client.RejectCall`), so the caller hears "declined" instead of ringing out;
 2. texts the caller a configurable message, rendered from a Go template with `{{.Name}}`, `{{.Phone}}`,
@@ -97,7 +108,7 @@ first (`!wa call-reply 15550000001 off`, with or without `+`), or run the comman
 login's chats. With a single login nothing changes. Without either it refuses and lists every login
 with its current on/off rather than guess.
 
-**Outgoing calls.** WhatsApp contacts cannot join a call started in the (encrypted, bridged) portal
+**Outgoing call links.** WhatsApp contacts cannot join a call started in the (encrypted, bridged) portal
 room, so instead of pressing call there, run `!wa call` in the chat's room. The bridge makes a call
 room exactly as for an incoming call, texts the chat `invite_message` (same placeholders; `{{.Name}}` is
 the chat's name) from the login that owns the chat, and shows that text in the room as your own
@@ -144,16 +155,18 @@ All feature code lives in **new files**. Every hook into an upstream file is a s
 
 | Upstream file | Hook |
 |---|---|
-| `pkg/connector/client.go` | registers `handleCallAutoReply` as a second whatsmeow event handler, right after `handleWAEvent` |
-| `pkg/connector/connector.go` | adds `cmdCallReply` and `cmdCall` to the command list; `startCallState` guard (an `if` with a `return`, three lines after gofmt) in `Start`, right after the `whatsapp` DB upgrade |
-| `pkg/connector/config.go` | `CallAutoReply` field on `Config`; `postProcess()` call at the end of `PostProcess`; `upgradeCallAutoReplyConfig(helper)` in `upgradeConfig`; `call_auto_reply` block entry in `GetConfig` |
-| `pkg/connector/example-config.yaml` | `call_auto_reply:` section appended at the end |
+| `pkg/connector/client.go` | registers `handleCallAutoReply` as a second whatsmeow event handler, right after `handleWAEvent`. Stores the per-login call binding, attaches before connect and detaches on failure, disconnect or logout |
+| `pkg/connector/handlewhatsapp.go` | signals connect/disconnect and suppresses the legacy 1:1 notice for active call bridges |
+| `pkg/connector/connector.go` | stores `callDB` and adds `cmdCallReply`, `cmdCall` and `cmdCallBridge` to the command list; `startCallState` guard (an `if` with a `return`, three lines after gofmt) in `Start`, right after the `whatsapp` DB upgrade |
+| `pkg/connector/config.go` | `CallAutoReply` and `CallBridge` fields, `postProcessCalls()`, both config upgrade helpers and both blocks in `GetConfig` |
+| `pkg/connector/example-config.yaml` | `call_bridge:` and `call_auto_reply:` sections appended at the end |
 | `pkg/waid/dbmeta.go` | `CallAutoReply` field on `UserLoginMetadata` |
 
 New files:
 
 | File | Purpose |
 |---|---|
+| `pkg/connector/callbridge*.go` | login binding, adapter factories, commands, call state and audio, private rooms, startup recovery and tests. Hooks into the fork’s `callstate.go` and `callreply.go` |
 | `pkg/connector/callreply.go` | event handler, decline + text + Matrix notice, dedupe/cooldown tracker with per-caller room reuse |
 | `pkg/connector/callroom.go` | per-call Matrix room, power levels, double-puppet join, link builder, TTL cleanup scheduling |
 | `pkg/connector/callstate.go` | fork-owned DB tables (own version table) for cooldowns and pending call rooms; startup load and sweep |
@@ -165,12 +178,12 @@ New files:
 
 ## Upstreaming
 
-The fork is two features that happen to share a config section, and only one of
-them is plausible upstream:
+The following split covers the older auto-reply and call-link code. The voice bridge
+is separate and stays in the fork. Remove its hooks from the auto-reply files first.
 
 | | Upstreamable | Why |
 |---|---|---|
-| Decline incoming calls + text the caller | **Yes** | Self-contained, no assumptions about anyone's infrastructure. WhatsApp calls genuinely cannot be answered through the bridge, so every user of this bridge has the problem. |
+| Decline incoming calls + text the caller | **Yes** | Self-contained, no assumptions about anyone's infrastructure. Useful without any call media support. |
 | Per-call Matrix room and Element Call link | **No** | Needs a second homeserver with open registration, federation between it and your own, and an SFU. Far too opinionated to ask upstream to carry. |
 
 The split is marked in code: `grep -rn 'call-link:' pkg/` lists every point that

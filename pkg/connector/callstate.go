@@ -90,6 +90,9 @@ func (wc *WhatsAppConnector) startCallState(ctx context.Context) error {
 	}
 	store := &callStateStore{db: db, bridgeID: wc.Bridge.ID}
 	callStore = store
+	if err := wc.startCallBridge(ctx); err != nil {
+		return err
+	}
 	if wc.Bridge.Background {
 		return nil
 	}
