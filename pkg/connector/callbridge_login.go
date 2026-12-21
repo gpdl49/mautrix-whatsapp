@@ -15,12 +15,13 @@ import (
 	"maunium.net/go/mautrix/event"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
+	"go.mau.fi/mautrix-whatsapp/pkg/wacall"
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
 )
 
 // Integration points. Never suppress auto-reply if either adapter is absent.
 func newWhatsAppCalls(client *whatsmeow.Client, log zerolog.Logger) callmedia.WhatsAppCalls {
-	return nil
+	return wacall.New(client, log)
 }
 
 func newMatrixCalls(wc *WhatsAppConnector, log zerolog.Logger) callmedia.MatrixCalls {

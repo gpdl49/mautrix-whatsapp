@@ -345,3 +345,29 @@ func TestOutgoingHangupTargetsAnsweringDevice(t *testing.T) {
 		t.Fatal(err, sent)
 	}
 }
+
+// A muted peer sends no audio when the call connects. That must not end it.
+func TestQuietPeerConnectsOnceRelayAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := login(t)
+		defer l.Close()
+		c := bind(t, l, true)
+		c.direct.Stats.Allocated.Store(true)
+		c.direct.Stats.RelayIn.Add(1)
+		start := time.Now()
+		leg, err := c.Answer(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waited := time.Since(start); waited != quietPeerDelay {
+			t.Errorf("connected after %s, want %s", waited, quietPeerDelay)
+		}
+		c.progress(false) // late first audio must not make it live twice
+		time.Sleep(2 * mediaTimeout)
+		select {
+		case <-leg.Done():
+			t.Fatalf("quiet call ended: %s", leg.EndReason())
+		default:
+		}
+	})
+}

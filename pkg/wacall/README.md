@@ -40,8 +40,10 @@ socket. There is no listener to expose, extra permission, device, native
 codec or image package. The normal whatsmeow connection carries signalling.
 The adapter doesn't use an HTTP proxy for UDP.
 
-A call times out after 60 seconds of ringing or 18 seconds waiting for media
-after accept. Both accept and decoded audio are required. Setup contexts can
+A call times out after 60 seconds of ringing. After the accept, the first
+decoded audio makes it live. If the peer sends none (they may be muted), it
+goes live after 6 seconds provided the relay has answered; otherwise it ends
+18 seconds after the accept with media_timeout. Setup contexts can
 be cancelled after success. PCM queues hold up to 120 ms per direction
 in addition to meowcaller's own playout buffer. Gaps play as silence.
 

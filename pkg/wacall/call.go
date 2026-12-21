@@ -76,8 +76,8 @@ func (c *call) attach(raw *mc.Call, route mc.Route) bool {
 	return true
 }
 
-// A relay may send comfort noise before the callee accepts. Require both
-// the accept and a successfully decoded packet, in either order.
+// A relay may send comfort noise before the callee accepts, so decoded audio
+// alone never makes the call live: it also needs the accept, in either order.
 func (c *call) progress(accept bool) {
 	c.login.mu.Lock()
 	defer c.login.mu.Unlock()
@@ -87,16 +87,42 @@ func (c *call) progress(accept bool) {
 	if accept && !c.accepted {
 		c.accepted = true
 		c.timer.Stop()
-		c.timer = time.AfterFunc(18*time.Second, func() { _ = c.end(context.Background(), "media_timeout", true) })
+		c.timer = time.AfterFunc(quietPeerDelay, c.checkRelay)
 	} else if !accept {
 		c.media = true
 	}
 	if c.accepted && c.media {
-		c.timer.Stop()
-		c.live = true
-		c.ticker = time.NewTicker(interval)
-		close(c.ready)
+		c.goLive()
 	}
+}
+
+// The peer may be muted when the call connects and send no audio at all. After
+// a short wait, a relay that answers us is enough to treat the call as up.
+const (
+	quietPeerDelay = 6 * time.Second
+	mediaTimeout   = 18 * time.Second
+)
+
+func (c *call) checkRelay() {
+	c.login.mu.Lock()
+	defer c.login.mu.Unlock()
+	if c.reason != "" || c.live {
+		return
+	}
+	if s := &c.direct.Stats; s.Allocated.Load() && s.RelayIn.Load() > 0 {
+		c.login.log.Info().Str("call_ref", callRef(c.ID())).Msg("WhatsApp relay is up but no audio received yet, connecting the call anyway")
+		c.goLive()
+		return
+	}
+	c.timer = time.AfterFunc(mediaTimeout-quietPeerDelay, func() { _ = c.end(context.Background(), "media_timeout", true) })
+}
+
+// goLive must be called with login.mu held.
+func (c *call) goLive() {
+	c.timer.Stop()
+	c.live = true
+	c.ticker = time.NewTicker(interval)
+	close(c.ready)
 }
 
 func (c *call) recoverSetup(err *error) {
