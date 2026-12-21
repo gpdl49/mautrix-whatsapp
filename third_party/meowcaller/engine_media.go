@@ -148,7 +148,7 @@ func (e *engine) terminateAfterMediaLoss(callID string, owner *engineCall) {
 // the channel and the allocate bytes (re-sent by the keepalive).
 //
 // NOT VALIDATED: live-relay only.
-func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSsrcs [9]uint32, inbound bool) (*relay.RelayMediaChannel, []byte, error) {
+func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSsrcs [9]uint32, inbound bool) (relayChannel, []byte, error) {
 	log := e.c.log
 	ep := getMediaRelayEndpoint(rd, inbound)
 	if ep == nil || len(ep.addresses) == 0 {
@@ -208,7 +208,10 @@ func (e *engine) connectAndAllocate(ctx context.Context, rd *relayData, streamSs
 }
 
 // dialRelay opens the relay media DataChannel to addr, giving up after 12 s.
-func (e *engine) dialRelay(ctx context.Context, addr *net.UDPAddr) (*relay.RelayMediaChannel, error) {
+func (e *engine) dialRelay(ctx context.Context, addr *net.UDPAddr) (relayChannel, error) {
+	if e.dial != nil {
+		return e.dial(ctx, addr)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	return relay.ConnectRelayMediaContext(ctx, addr, relay.WithLogger(e.c.log), relay.WithPacketConn(e.c.mediaPacketConn))

@@ -32,6 +32,7 @@ import (
 // sink). This is where the orchestration formerly hand-rolled in examples/cli has been
 // lifted to; Client and Call are the public face over it.
 type engine struct {
+	dial   func(context.Context, *net.UDPAddr) (relayChannel, error)
 	direct *Direct
 	c      *Client
 
