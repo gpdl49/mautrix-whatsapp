@@ -26,7 +26,14 @@ type cameraRTP struct {
 	bytes            int
 	depacketizer     codecs.H264Packet
 	data             []byte
+	// size is the last picture's size, to allocate the next one at once.
+	size int
 }
+
+// assemblyHint is the least a picture is allocated: a few RTP packets.
+const assemblyHint = 4096
+
+var annexBStart = []byte{0, 0, 0, 1}
 
 func (a *cameraRTP) loss() {
 	a.bad = true
@@ -66,7 +73,7 @@ func (a *cameraRTP) push(p *rtp.Packet) {
 		a.loss()
 		return
 	}
-	var payload []byte
+	var payload, prefix []byte
 	var err error
 	if a.vp8 {
 		var vp codecs.VP8Packet
@@ -76,23 +83,37 @@ func (a *cameraRTP) push(p *rtp.Packet) {
 			return
 		}
 	} else {
-		if p.Payload[0]&31 == 28 {
+		// Single NAL units and FU-A fragments go straight into the picture,
+		// as Pion's depacketizer would assemble them, without its copies.
+		switch typ := p.Payload[0] & 31; {
+		case typ == 28:
 			if len(p.Payload) < 3 || (p.Payload[1]&128 != 0) == a.fragment {
 				a.loss()
 				return
 			}
+			if !a.fragment {
+				prefix = []byte{0, 0, 0, 1, p.Payload[0]&0x60 | p.Payload[1]&31}
+			}
 			a.fragment = p.Payload[1]&64 == 0
-		} else if a.fragment {
+			payload = p.Payload[2:]
+		case a.fragment:
 			a.loss()
 			return
+		case typ > 0 && typ < 24:
+			prefix, payload = annexBStart, p.Payload
+		default:
+			payload, err = a.depacketizer.Unmarshal(p.Payload)
 		}
-		payload, err = a.depacketizer.Unmarshal(p.Payload)
 	}
-	if err != nil || len(payload)+len(a.data) > callmedia.MaxVideoBytes {
+	if err != nil || len(prefix)+len(payload)+len(a.data) > callmedia.MaxVideoBytes {
 		a.loss()
 		return
 	}
-	a.data = append(a.data, payload...)
+	if a.data == nil {
+		// The picture is handed on whole, so its buffer can't be reused.
+		a.data = make([]byte, 0, min(max(a.size+a.size/4, len(prefix)+len(payload), assemblyHint), callmedia.MaxVideoBytes))
+	}
+	a.data = append(append(a.data, prefix...), payload...)
 	if !p.Marker {
 		return
 	}
@@ -111,5 +132,6 @@ func (a *cameraRTP) push(p *rtp.Packet) {
 		a.stream.Push(a.h264.Frame(a.data, d, a.orientation))
 	}
 	a.bytes = 0
+	a.size = len(a.data)
 	a.data = nil
 }

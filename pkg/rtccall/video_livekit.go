@@ -27,6 +27,24 @@ type cameras struct {
 	allowed func(string) bool
 	log     zerolog.Logger
 	opts    callmedia.VideoOptions
+
+	// publishTrack replaces room.LocalParticipant.PublishTrack in tests.
+	publishTrack func(*lk.LocalTrack, *lk.TrackPublicationOptions) (*lk.LocalTrackPublication, error)
+	// retry is the first delay before publishing again after a failure.
+	retry time.Duration
+}
+
+const (
+	publishRetry    = time.Second
+	maxPublishRetry = 30 * time.Second
+)
+
+func (v cameras) publishBackoff(failures int) time.Duration {
+	base := v.retry
+	if base <= 0 {
+		base = publishRetry
+	}
+	return min(base<<min(failures-1, 6), maxPublishRetry)
 }
 
 func (v cameras) worker(fn func()) {
@@ -40,7 +58,11 @@ func (v cameras) worker(fn func()) {
 
 // Publish only on the first decodable picture. The SDK publishes synchronously,
 // potentially waiting for a signalling timeout. Do not hold up audio teardown.
-func (v cameras) publish(ctx context.Context, fromWA *callmedia.VideoStream) {
+//
+// If publishing fails, pause stops the conversion feeding fromWA for a growing
+// delay, which releases its encoder. Publishing is tried again on the first
+// keyframe after it.
+func (v cameras) publish(ctx context.Context, fromWA *callmedia.VideoStream, pause func(time.Duration)) {
 	var track *lk.LocalTrack
 	var pub *lk.LocalTrackPublication
 	defer func() {
@@ -48,7 +70,15 @@ func (v cameras) publish(ctx context.Context, fromWA *callmedia.VideoStream) {
 			_ = track.Close()
 		}
 	}()
+	publishTrack := v.publishTrack
+	if publishTrack == nil {
+		publishTrack = func(t *lk.LocalTrack, o *lk.TrackPublicationOptions) (*lk.LocalTrackPublication, error) {
+			return v.room.LocalParticipant.PublishTrack(t, o)
+		}
+	}
 	var needKey = true
+	var failures int
+	var retry time.Time
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -65,6 +95,10 @@ func (v cameras) publish(ctx context.Context, fromWA *callmedia.VideoStream) {
 				fromWA.RequestKeyframe()
 				continue
 			}
+			if track == nil && time.Now().Before(retry) {
+				// A picture from before the pause took effect.
+				continue
+			}
 			if track == nil {
 				var err error
 				track, err = lk.NewLocalTrack(webrtc.RTPCodecCapability{
@@ -78,16 +112,32 @@ func (v cameras) publish(ctx context.Context, fromWA *callmedia.VideoStream) {
 				}))
 				if err == nil {
 					track.OnBind(fromWA.RequestKeyframe)
-					pub, err = v.room.LocalParticipant.PublishTrack(track, &lk.TrackPublicationOptions{
+					pub, err = publishTrack(track, &lk.TrackPublicationOptions{
 						Name: "whatsapp-camera", Source: livekit.TrackSource_CAMERA, VideoWidth: 1280, VideoHeight: 720,
 					})
 				}
-				if err != nil {
-					v.log.Warn().Msg("Could not publish WhatsApp camera, continuing with audio")
-					return
-				}
 				if ctx.Err() != nil {
 					return
+				}
+				if err != nil {
+					if track != nil {
+						_ = track.Close()
+					}
+					track, pub = nil, nil
+					failures++
+					delay := v.publishBackoff(failures)
+					if failures == 1 {
+						v.log.Warn().Msg("Could not publish WhatsApp camera, continuing with audio and retrying")
+					}
+					v.log.Debug().Err(scrub(err)).Int("failures", failures).Dur("retry_in", delay).Msg("Camera publish failed")
+					retry = time.Now().Add(delay)
+					needKey = true
+					pause(delay)
+					continue
+				}
+				if failures > 0 {
+					v.log.Info().Int("failures", failures).Msg("Published WhatsApp camera after retrying")
+					failures = 0
 				}
 			}
 			if !track.IsBound() {

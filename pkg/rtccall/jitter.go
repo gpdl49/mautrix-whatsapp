@@ -18,6 +18,9 @@ const (
 	// maxGap is the longest pause played out as such. A bigger jump in
 	// timestamps means the sender restarted its clock.
 	maxGap = 2 * time.Second
+	// maxJitterPackets bounds the packets held, as jitterMax only bounds
+	// their timestamps: 200 ms of 2.5 ms Opus frames is 80.
+	maxJitterPackets = 100
 )
 
 func ticks(d time.Duration) int32 { return int32(d * rtpRate / time.Second) }
@@ -88,8 +91,8 @@ func (j *jitterBuffer) push(seq uint16, ts uint32, payload []byte, now time.Time
 
 	// Bound the delay even if nobody is reading.
 	last := j.packets[len(j.packets)-1]
-	if int32(last.ts+last.dur-j.packets[0].ts) > ticks(jitterMax) {
-		drop := 0
+	if int32(last.ts+last.dur-j.packets[0].ts) > ticks(jitterMax) || len(j.packets) > maxJitterPackets {
+		drop := max(0, len(j.packets)-maxJitterPackets/2)
 		for int32(last.ts+last.dur-j.packets[drop].ts) > ticks(jitterTarget) && drop < len(j.packets)-1 {
 			drop++
 		}

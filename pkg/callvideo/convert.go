@@ -17,6 +17,8 @@ const (
 	slowPicture    = 100 * time.Millisecond
 	slowBeforeWarn = 30
 	// maxInside covers FFmpeg starting and any pictures its decoder holds back.
+	// A picture FFmpeg drops, because it can't decode it, counts as out once
+	// a later picture comes out.
 	maxInside = 8
 )
 
@@ -123,7 +125,16 @@ func Upright(ctx context.Context, src, dst *callmedia.VideoStream, opts callmedi
 	var h H264
 	var turn uint8
 	var retry time.Time
-	var failures, healthy, inside int
+	var failures, healthy int
+	// out counts the encoder's input pictures accounted for: up to and
+	// including the latest one that came out.
+	var out uint64
+	inside := func() uint64 {
+		if enc.cmd == nil {
+			return 0
+		}
+		return enc.index - min(out, enc.index)
+	}
 	var duration time.Duration
 	needKey := true
 	// The watchdog in Encode only covers handing a picture over.
@@ -131,7 +142,7 @@ func Upright(ctx context.Context, src, dst *callmedia.VideoStream, opts callmedi
 	defer stalled.Stop()
 	fail := func(err error) {
 		enc.Close()
-		inside, healthy = 0, 0
+		healthy = 0
 		needKey = true
 		failures++
 		if failures == 1 {
@@ -145,7 +156,7 @@ func Upright(ctx context.Context, src, dst *callmedia.VideoStream, opts callmedi
 		// Apply backpressure while the encoder is behind. The producer then
 		// drops pictures up to the next keyframe.
 		frames := src.Frames()
-		if inside >= maxInside {
+		if inside() >= maxInside {
 			frames = nil
 		}
 		select {
@@ -154,24 +165,23 @@ func Upright(ctx context.Context, src, dst *callmedia.VideoStream, opts callmedi
 		case <-dst.Requests():
 			src.RequestKeyframe()
 		case <-stalled.C:
-			if inside >= maxInside {
+			if inside() >= maxInside {
 				fail(errStalled)
 			}
-		case au, ok := <-enc.pictures:
+		case p, ok := <-enc.pictures:
 			if !ok {
 				fail(io.ErrUnexpectedEOF)
 				continue
 			}
-			inside = max(0, inside-1)
+			out = max(out, min(p.index+1, enc.index))
 			stalled.Reset(frameTimeout)
 			if healthy++; healthy >= healthyFrames {
 				failures = 0
 			}
-			dst.Push(h.Frame(au, duration, 0))
+			dst.Push(h.Frame(p.au, duration, 0))
 		case f := <-frames:
 			if f.Off {
 				enc.Close()
-				inside = 0
 				needKey = true
 				dst.Push(f)
 				continue
@@ -202,14 +212,13 @@ func Upright(ctx context.Context, src, dst *callmedia.VideoStream, opts callmedi
 				}
 				if err == nil {
 					if enc.index == 1 {
-						inside = 0
+						out = 0
 					}
-					inside++
 					limit := frameTimeout
 					if enc.index <= maxInside {
 						limit = startTimeout
 					}
-					if inside == maxInside {
+					if inside() == maxInside {
 						stalled.Reset(limit)
 					}
 					continue
@@ -222,7 +231,6 @@ func Upright(ctx context.Context, src, dst *callmedia.VideoStream, opts callmedi
 				turn, needKey = 0, false
 			}
 			enc.Close()
-			inside = 0
 			dst.Push(f)
 		}
 	}

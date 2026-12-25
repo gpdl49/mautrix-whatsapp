@@ -40,6 +40,9 @@ type timings struct {
 
 	sfuResume time.Duration // time the SDK gets to resume a connection
 	sfuGiveUp time.Duration // time without a connection before hanging up
+	// sfuLateJoin is how long after a replacement a join by the old
+	// connection can still arrive: the SDK's connect timeout and some slack.
+	sfuLateJoin time.Duration
 }
 
 var defaultTimings = timings{
@@ -51,7 +54,12 @@ var defaultTimings = timings{
 	memberGrace:  10 * time.Second,
 	sfuResume:    10 * time.Second,
 	sfuGiveUp:    45 * time.Second,
+	sfuLateJoin:  sfuJoinTimeout + 5*time.Second,
 }
+
+// maxRetakes is how many times a call takes its identity back from a late
+// join of a replaced connection.
+const maxRetakes = 2
 
 // mediaConn is a connection to the SFU. The only real one is sfuConn.
 type mediaConn interface {
@@ -274,6 +282,8 @@ func (k *call) keepSFU() error {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	var wasDown bool
+	var replaced time.Time // when the connection was last replaced
+	var retaken int
 	for {
 		select {
 		case <-k.life.Done():
@@ -296,8 +306,18 @@ func (k *call) keepSFU() error {
 			k.log.Warn().Msg("Lost the connection to the SFU, reconnecting")
 		}
 		if lost && removedByServer(reason) {
-			k.end(reasonSFURemoved)
-			return nil
+			// Closing a connection does not stop a join its SDK already had
+			// in flight. If that lands after the replacement has joined, the
+			// SFU drops the replacement as a duplicate. The late one is
+			// closed and says nothing, so take the identity back.
+			late := reason == livekit.DisconnectReason_DUPLICATE_IDENTITY && !replaced.IsZero() &&
+				time.Since(replaced) < k.c.t.sfuLateJoin && retaken < maxRetakes
+			if !late {
+				k.end(reasonSFURemoved)
+				return nil
+			}
+			retaken++
+			k.log.Warn().Int("retake", retaken).Msg("A replaced SFU connection joined late, taking the identity back")
 		}
 		if !lost && time.Since(since) < k.c.t.sfuResume {
 			continue
@@ -320,6 +340,7 @@ func (k *call) keepSFU() error {
 			return nil
 		}
 		wasDown = false
+		replaced = time.Now()
 		k.markRestored()
 	}
 }

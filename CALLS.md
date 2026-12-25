@@ -92,7 +92,10 @@ Matrix, and turns WhatsApp pictures that a phone sends sideways, as phones
 usually do in portrait. A call can therefore use two encoders.
 `video_height` caps converted output at 480p or 720p. `video_encoders` limits
 concurrent conversions across all logins. Exhaustion or converter failure
-leaves audio and incoming video active, though possibly sideways. On Linux the first conversion attempt
+leaves audio and incoming video active, though possibly sideways. If LiveKit
+refuses to publish the WhatsApp camera, its converter stops, releasing the encoder,
+and publishing is retried on a keyframe after 1 s, doubling to 30 s, for as long as
+that SFU connection lasts. On Linux the first conversion attempt
 disables bridge core dumps for the process lifetime. Review the
 [codec decision, measurements and process isolation limits](pkg/callvideo/README.md)
 before enabling video.
@@ -127,6 +130,16 @@ and extends the deadline ten minutes while a call is live. It retries failed
 cleanup on the same interval as private room cleanup. Auto-reply notices report
 decline and text outcomes separately. Bridge fallback leaves the decline outcome
 unspecified because the call worker handles it separately.
+
+### SFU reconnection
+
+The LiveKit SDK resumes a dropped SFU connection on its own for 10 s. After that,
+or when the SDK starts a fresh session, the bridge closes the connection and joins
+again with a new token, for up to 45 s. A join that the closed connection's SDK
+already had in flight can still land up to its 10 s connect timeout later, and the
+SFU then removes the new connection as a duplicate identity. Within 15 s of a
+replacement the bridge treats that as a lost connection and joins again, at most
+twice a call. Any other removal by the SFU ends the call as `sfu_removed`.
 
 ### Recovery
 
