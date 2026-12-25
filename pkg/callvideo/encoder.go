@@ -74,9 +74,10 @@ type Encoder struct {
 	running uint8
 	params  H264
 	// pictures delivers converted WhatsApp pictures and closes when the process
-	// ends. Phones may let the decoder hold some back, so unlike VP8 there isn't
-	// always one out for each one in.
-	pictures <-chan []byte
+	// ends. Phones may let the decoder hold some back, and FFmpeg drops
+	// pictures it cannot decode, so unlike VP8 there isn't always one out for
+	// each one in.
+	pictures <-chan encoded
 	quit     chan struct{}
 	cmd      *exec.Cmd
 	in       io.WriteCloser
@@ -84,6 +85,21 @@ type Encoder struct {
 	size     dimensions
 	index    uint64
 	reserved bool
+}
+
+// encoded is one converted WhatsApp picture and the index of the input
+// picture it came from, taken from its FLV timestamp.
+type encoded struct {
+	au    []byte
+	index uint64
+}
+
+// The IVF input has a time base of 1/30 s and an input picture's index as
+// its timestamp. FLV timestamps are in milliseconds.
+const ivfRate = 30
+
+func pictureIndex(ms uint32) uint64 {
+	return (uint64(ms)*ivfRate + 500) / 1000
 }
 
 func (e *Encoder) stop() {
@@ -150,25 +166,25 @@ func (e *Encoder) start(ctx context.Context, size dimensions, opt callmedia.Vide
 	}
 	e.cmd, e.size, e.running, e.index = cmd, size, e.turn, 0
 	if e.h264 {
-		pictures, quit := make(chan []byte), make(chan struct{})
+		pictures, quit := make(chan encoded), make(chan struct{})
 		e.pictures, e.quit = pictures, quit
 		go deliver(e.out, pictures, quit)
 	}
 	return nil
 }
 
-func deliver(r io.Reader, pictures chan<- []byte, quit <-chan struct{}) {
+func deliver(r io.Reader, pictures chan<- encoded, quit <-chan struct{}) {
 	defer close(pictures)
 	if readHeader(r) != nil {
 		return
 	}
 	for {
-		au, err := readAVC(r)
+		au, ms, err := readAVCAt(r)
 		if err != nil {
 			return
 		}
 		select {
-		case pictures <- au:
+		case pictures <- encoded{au, pictureIndex(ms)}:
 		case <-quit:
 			return
 		}
@@ -235,7 +251,7 @@ func (e *Encoder) Encode(ctx context.Context, data []byte, opt callmedia.VideoOp
 		}
 		binary.LittleEndian.PutUint16(header[12:], uint16(e.size.w))
 		binary.LittleEndian.PutUint16(header[14:], uint16(e.size.h))
-		binary.LittleEndian.PutUint32(header[16:], 30)
+		binary.LittleEndian.PutUint32(header[16:], ivfRate)
 		binary.LittleEndian.PutUint32(header[20:], 1)
 		if _, err := e.in.Write(header[:]); err != nil {
 			return nil, err
@@ -266,38 +282,48 @@ func (e *Encoder) Encode(ctx context.Context, data []byte, opt callmedia.VideoOp
 // Ignore the container metadata and sequence header. repeat-headers=1
 // supplies in-band SPS/PPS on every IDR.
 func readAVC(r io.Reader) ([]byte, error) {
+	au, _, err := readAVCAt(r)
+	return au, err
+}
+
+// readAVCAt is readAVC that also returns the presentation time in ms.
+func readAVCAt(r io.Reader) ([]byte, uint32, error) {
 	for range 4 {
 		var tag [11]byte
 		if _, err := io.ReadFull(r, tag[:]); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		n := int(binary.BigEndian.Uint32(tag[:]) & 0xffffff)
 		if n < 5 || n > callmedia.MaxVideoBytes {
-			return nil, errFrame
+			return nil, 0, errFrame
 		}
 		payload := make([]byte, n+4)
 		if _, err := io.ReadFull(r, payload); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if tag[0] != 9 || payload[1] != 1 {
 			continue
 		}
 		if payload[0]&15 != 7 {
-			return nil, errFrame
+			return nil, 0, errFrame
 		}
+		// Baseline has no reordering, but add the composition time anyway.
+		cto := int32(uint32(payload[2])<<16|uint32(payload[3])<<8|uint32(payload[4])) << 8 >> 8
+		ms := uint32(tag[4])<<16 | uint32(tag[5])<<8 | uint32(tag[6]) | uint32(tag[7])<<24
+		ms = uint32(max(0, int64(ms)+int64(cto)))
 		au := payload[5:n]
 		for rest := au; len(rest) > 0; {
 			if len(rest) < 4 {
-				return nil, errFrame
+				return nil, 0, errFrame
 			}
 			size := binary.BigEndian.Uint32(rest)
 			if size == 0 || size > uint32(len(rest)-4) {
-				return nil, errFrame
+				return nil, 0, errFrame
 			}
 			binary.BigEndian.PutUint32(rest, 1)
 			rest = rest[4+size:]
 		}
-		return au, nil
+		return au, ms, nil
 	}
-	return nil, errFrame
+	return nil, 0, errFrame
 }
