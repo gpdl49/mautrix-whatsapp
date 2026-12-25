@@ -11,8 +11,11 @@ const (
 	participantAudioMixerMaxSamples     = 4 * FrameSamples
 )
 
+// homestacks: a fixed buffer per participant, compacted in place, so a
+// group call does not allocate per packet or per 10 ms chunk.
 type participantAudioMixQueue struct {
-	pending []float32
+	buf     [participantAudioMixerMaxSamples]float32
+	n       int
 	started bool
 }
 
@@ -21,6 +24,10 @@ type participantAudioMixer struct {
 	streams       map[string]*participantAudioMixQueue
 	allowed       map[string]struct{}
 	rosterApplied bool
+
+	// homestacks: per-chunk scratch, reused under mu.
+	ids   []string
+	mixed [participantAudioMixChunkSamples]float32
 }
 
 type participantAudioSinkFramer struct {
@@ -60,14 +67,13 @@ func (m *participantAudioMixer) Add(participantID string, pcm []float32) bool {
 		m.streams[participantID] = queue
 	}
 	if len(pcm) >= participantAudioMixerMaxSamples {
-		queue.pending = append(queue.pending[:0], pcm[len(pcm)-participantAudioMixerMaxSamples:]...)
+		queue.n = copy(queue.buf[:], pcm[len(pcm)-participantAudioMixerMaxSamples:])
 		return true
 	}
-	overflow := len(queue.pending) + len(pcm) - participantAudioMixerMaxSamples
-	if overflow > 0 {
-		queue.pending = append([]float32(nil), queue.pending[overflow:]...)
+	if overflow := queue.n + len(pcm) - participantAudioMixerMaxSamples; overflow > 0 {
+		queue.n = copy(queue.buf[:], queue.buf[overflow:queue.n])
 	}
-	queue.pending = append(queue.pending, pcm...)
+	queue.n += copy(queue.buf[queue.n:], pcm)
 	return true
 }
 
@@ -91,39 +97,39 @@ func (m *participantAudioMixer) Retain(participantIDs []string) {
 	}
 }
 
+// MixChunk returns a buffer that is reused by the next call. homestacks
 func (m *participantAudioMixer) MixChunk() ([]float32, bool) {
 	// Source of truth: https://github.com/purpshell/meowcaller/blob/fabad4acce2147da4e40c1e8c6a1643053ae8c59/datasheets/group-audio-mixer.md#L31-L38
 	// NOT VALIDATED: validated once two live remote speakers are simultaneously audible without extending playout duration.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	participantIDs := make([]string, 0, len(m.streams))
+	participantIDs := m.ids[:0]
 	for participantID := range m.streams {
 		participantIDs = append(participantIDs, participantID)
 	}
 	slices.Sort(participantIDs)
+	m.ids = participantIDs
 
-	mixed := make([]float32, participantAudioMixChunkSamples)
+	mixed := m.mixed[:]
+	clear(mixed)
 	contributed := false
 	for _, participantID := range participantIDs {
 		queue := m.streams[participantID]
 		if !queue.started {
-			if len(queue.pending) < participantAudioMixerPrefillSamples {
+			if queue.n < participantAudioMixerPrefillSamples {
 				continue
 			}
 			queue.started = true
 		}
-		if len(queue.pending) < participantAudioMixChunkSamples {
+		if queue.n < participantAudioMixChunkSamples {
 			queue.started = false
 			continue
 		}
 		for i := range mixed {
-			mixed[i] += queue.pending[i]
+			mixed[i] += queue.buf[i]
 		}
-		queue.pending = queue.pending[participantAudioMixChunkSamples:]
-		if len(queue.pending) == 0 {
-			queue.pending = nil
-		}
+		queue.n = copy(queue.buf[:], queue.buf[participantAudioMixChunkSamples:queue.n])
 		contributed = true
 	}
 	if !contributed {
@@ -146,10 +152,9 @@ func (f *participantAudioSinkFramer) Push(chunk []float32) ([]float32, bool) {
 	if len(f.pending) < FrameSamples {
 		return nil, false
 	}
+	// The sink may keep the frame, so it gets its own copy. homestacks: keep
+	// the pending buffer and compact it in place.
 	frame := append([]float32(nil), f.pending[:FrameSamples]...)
-	f.pending = f.pending[FrameSamples:]
-	if len(f.pending) == 0 {
-		f.pending = nil
-	}
+	f.pending = f.pending[:copy(f.pending, f.pending[FrameSamples:])]
 	return frame, true
 }

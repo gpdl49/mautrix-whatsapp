@@ -35,6 +35,11 @@ type client struct {
 	stale    []byte
 	videoOK  bool
 	groups   groupSetup
+
+	down      bool        // websocket lost, waiting out reconnectGrace
+	downTimer *time.Timer // ends the active call when the grace runs out
+	downGen   uint64      // identifies the current downTimer
+	busy      func(BusyOffer)
 }
 
 // New adds one ordinary event listener. Construction is safe before
@@ -63,7 +68,8 @@ func (l *client) Close() {
 	}
 	l.closed = true
 	l.shutdown()
-	l.incoming = nil
+	l.incoming, l.busy = nil, nil
+	l.stopGraceLocked()
 	c := l.active
 	l.mu.Unlock()
 	// dispatchEvent holds an RLock across all callbacks.
@@ -86,6 +92,7 @@ func (l *client) reserveCall(incoming, video bool, group *groupState) (*call, er
 	c := &call{login: l, incoming: incoming, video: video, group: group, started: time.Now(), ctx: ctx, cancel: cancel,
 		ready: make(chan struct{}), ended: make(chan struct{}), done: make(chan struct{})}
 	c.direct = mc.NewDirect(ctx, l.wa, c.send, c.attach)
+	c.direct.SetPanicLogger(l.log)
 	if l.videoOK && group == nil {
 		c.controls = make(chan *events.UnknownCallEvent, 8)
 		c.direct.AdvertiseVideo()
@@ -141,8 +148,8 @@ func (l *client) place(ctx context.Context, peer string, video bool) (out callme
 func (l *client) handle(evt any) {
 	var c *call
 	defer func() {
-		if recover() != nil {
-			l.log.Error().Msg("Recovered WhatsApp call event panic")
+		if v := recover(); v != nil {
+			l.logPanic("event", v)
 			if c != nil {
 				_ = c.end(context.Background(), "event_panic", true)
 			}
@@ -160,11 +167,12 @@ func (l *client) handle(evt any) {
 		return
 	}
 	switch ev := evt.(type) {
-	case *events.Disconnected, *events.StreamError, *events.ManualLoginReconnect, events.PermanentDisconnect:
-		if c != nil {
-			c.disconnected()
-		}
+	case *events.Disconnected, *events.StreamError:
+		l.socketDown(false)
+	case *events.ManualLoginReconnect, events.PermanentDisconnect:
+		l.socketDown(true)
 	case *events.Connected:
+		l.socketUp()
 		l.mu.Lock()
 		stale := l.stale
 		l.stale = nil
@@ -183,7 +191,11 @@ func (l *client) handle(evt any) {
 			}
 			return
 		}
-		if c != nil || !directJID(ev.From) || (!ev.Timestamp.IsZero() && time.Since(ev.Timestamp) >= 30*time.Second) {
+		if !directJID(ev.From) || (!ev.Timestamp.IsZero() && time.Since(ev.Timestamp) >= 30*time.Second) {
+			return
+		}
+		if c != nil {
+			l.reportBusy(ev, signaling.OfferHasVideo(ev.Data))
 			return
 		}
 		c, _ = l.reserveCall(true, signaling.OfferHasVideo(ev.Data), nil)

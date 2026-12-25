@@ -137,6 +137,14 @@ func (s *callBridgeStore) pending(ctx context.Context, login networkid.UserLogin
 func (r *callBridgeRun) connected() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.reconnected()
+	r.retryStaleLocked()
+}
+
+// retryStaleLocked ends the WhatsApp side of stale calls and drops their rows.
+// Called with r.mu held. Failures are retried on the next connection, or
+// after staleRetryInterval if the connection is up.
+func (r *callBridgeRun) retryStaleLocked() {
 	if r.ctx.Err() != nil || len(r.stale) == 0 {
 		return
 	}
@@ -154,13 +162,63 @@ func (r *callBridgeRun) connected() {
 			}
 			cancel()
 			if err != nil {
-				r.log.Warn().Str("call_id", c.id).Msg("Stale call cleanup failed, will retry on reconnect")
+				r.log.Warn().Str("call_id", c.id).Msg("Stale call cleanup failed, will retry")
 				r.mu.Lock()
 				r.stale = append(r.stale, c)
+				r.scheduleStaleRetryLocked()
 				r.mu.Unlock()
 			}
 		}
 	})
+}
+
+// scheduleStaleRetryLocked retries the stale calls once after
+// staleRetryInterval. Called with r.mu held.
+func (r *callBridgeRun) scheduleStaleRetryLocked() {
+	if r.ctx.Err() != nil || r.retrying {
+		return
+	}
+	r.retrying = true
+	r.workers.Go(func() {
+		t := time.NewTimer(staleRetryInterval)
+		defer t.Stop()
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-t.C:
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.retrying = false
+		if r.loggedIn == nil || r.loggedIn() {
+			r.retryStaleLocked()
+		} else {
+			r.scheduleStaleRetryLocked()
+		}
+	})
+}
+
+// retryCleanup keeps retrying a WhatsApp terminate that failed at the end of a
+// call, instead of leaving the recovery row until the next attach.
+func (c *bridgedCall) retryCleanup() {
+	var data []byte
+	switch {
+	case c.out != nil:
+		data = c.out.RecoveryData()
+	case c.offer != nil:
+		data = c.offer.RecoveryData()
+	default:
+		return
+	}
+	created := c.tracked
+	if created.IsZero() {
+		created = time.Now()
+	}
+	r := c.run
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stale = append(r.stale, staleCall{id: c.id, created: created.UnixMilli(), data: data})
+	r.scheduleStaleRetryLocked()
 }
 
 func (s *callBridgeStore) addRoom(ctx context.Context, req callmedia.RingRequest) error {
