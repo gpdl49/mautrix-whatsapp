@@ -1,0 +1,92 @@
+--- a/pkg/connector/callreply_config.go	2026-12-25 10:57:47
++++ b/pkg/connector/callreply_config.go	2026-12-25 10:57:47
+@@ -17,9 +17,11 @@
+ package connector
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"strings"
+ 	"text/template"
++	"text/template/parse"
+ 	"time"
+ 
+ 	up "go.mau.fi/util/configupgrade"
+@@ -125,10 +127,16 @@
+ // parseCallReplyTemplate parses a message template and executes it once with
+ // sample data so that references to unknown fields are caught early.
+ func parseCallReplyTemplate(text string) (*template.Template, error) {
++	if len(text) > maxCallReplyTemplateLen {
++		return nil, fmt.Errorf("message is longer than %d bytes", maxCallReplyTemplateLen)
++	}
+ 	tmpl, err := template.New("call_auto_reply").Option("missingkey=error").Parse(text)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if err = checkCallReplyTemplate(tmpl); err != nil {
++		return nil, err
++	}
+ 	_, err = renderCallReply(tmpl, callReplyTemplateData{
+ 		Name:     "Example",
+ 		Phone:    "+15550000000",
+@@ -149,3 +157,60 @@
+ 	}
+ 	return strings.TrimSpace(buf.String()), nil
+ }
++
++// maxCallReplyTemplateLen bounds what a user can store and what a call renders.
++const maxCallReplyTemplateLen = 4096
++
++// checkCallReplyTemplate rejects everything except text, {{.Field}} and
++// {{if .Field}}…{{else}}…{{end}}. Users set these templates, and text/template
++// otherwise lets them loop ({{range 1e18}}), recurse ({{template}}) or print
++// megabytes ({{printf "%999999d" 1}}).
++func checkCallReplyTemplate(tmpl *template.Template) error {
++	if len(tmpl.Templates()) > 1 {
++		return errors.New("{{define}} and {{template}} are not supported")
++	}
++	if tmpl.Tree == nil {
++		return nil
++	}
++	return checkCallReplyNode(tmpl.Tree.Root)
++}
++
++func checkCallReplyNode(node parse.Node) error {
++	switch n := node.(type) {
++	case nil:
++		return nil
++	case *parse.ListNode:
++		if n == nil {
++			return nil
++		}
++		for _, child := range n.Nodes {
++			if err := checkCallReplyNode(child); err != nil {
++				return err
++			}
++		}
++		return nil
++	case *parse.TextNode, *parse.CommentNode:
++		return nil
++	case *parse.ActionNode:
++		return checkCallReplyPipe(n.Pipe)
++	case *parse.IfNode:
++		if err := checkCallReplyPipe(n.Pipe); err != nil {
++			return err
++		}
++		if err := checkCallReplyNode(n.List); err != nil {
++			return err
++		}
++		return checkCallReplyNode(n.ElseList)
++	default:
++		return fmt.Errorf("unsupported template action %q: only placeholders like {{.Name}} and {{if .CallLink}}…{{end}} are allowed", node.String())
++	}
++}
++
++func checkCallReplyPipe(pipe *parse.PipeNode) error {
++	if pipe != nil && len(pipe.Decl) == 0 && len(pipe.Cmds) == 1 && len(pipe.Cmds[0].Args) == 1 {
++		if _, ok := pipe.Cmds[0].Args[0].(*parse.FieldNode); ok {
++			return nil
++		}
++	}
++	return fmt.Errorf("unsupported template expression %q: only placeholders like {{.Name}} are allowed", pipe.String())
++}
