@@ -209,6 +209,26 @@ type PitchEstState struct {
 	PrevPitchCorr float32
 	PrevLagblk    int32
 	PrevLagidx    int32
+	scratch       *pitchScratch
+}
+
+// pitchScratch holds SmplPitch's working buffers between frames. Each buffer
+// is zeroed before use, as a fresh allocation would be.
+type pitchScratch struct {
+	stage1, ltpBufHp, stage1Ds, e1, e2, c, e, cStage1, sqrtE1, h, utils, e1Fs, hComb, harm []float32
+	laginds                                                                                [][NumSubframes]int32
+	blocksegs                                                                              []int
+	lagindHits                                                                             map[int32]int32
+}
+
+// scratchF32 returns *p resized to n and zeroed.
+func scratchF32(p *[]float32, n int) []float32 {
+	if cap(*p) < n || freshScratch {
+		*p = make([]float32, n)
+	}
+	*p = (*p)[:n]
+	clear(*p)
+	return *p
 }
 
 // ResetCond clears the cross-frame lag-block predictor (smpl_pitch_reset_cond):

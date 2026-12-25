@@ -136,6 +136,7 @@ func TestIgnoredGroupCallSendsNothing(t *testing.T) {
 			"closed":    func(g *groupLogin, _ callmedia.IncomingGroupCall) { g.Close() },
 			"disconnected": func(g *groupLogin, _ callmedia.IncomingGroupCall) {
 				g.dispatch(&events.Disconnected{})
+				time.Sleep(reconnectGrace + time.Second) // the socket stays down
 				g.dispatch(&events.Connected{})
 			},
 			"rejected2": func(_ *groupLogin, c callmedia.IncomingGroupCall) {

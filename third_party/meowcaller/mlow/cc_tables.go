@@ -508,7 +508,11 @@ func (t *CcTables) Runlen(oct int32) *runlenCmfs { return &t.runlen[oct-1] }
 // (RangeDecoder.decode_cdf_window in the reference).
 //
 // Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/924eb2c15aa9ffc7362293c74b2888e171831434/wacore/src/voip/mlow/rangecoder.rs#L228-L245
+// The coders only read the window, so an in-range one aliases base.
 func cdfWindow(base []uint16, start, n int) []uint16 {
+	if n >= 0 && start >= 0 && start+n <= len(base) {
+		return base[start : start+n : start+n]
+	}
 	w := make([]uint16, n)
 	for i := 0; i < n; i++ {
 		if j := start + i; j >= 0 && j < len(base) {

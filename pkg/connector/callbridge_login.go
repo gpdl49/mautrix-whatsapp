@@ -113,6 +113,9 @@ func (wa *WhatsAppClient) attachCalls(ctx context.Context, factories callFactori
 			run.start(offer.PeerJID(), offer)
 		}
 	})
+	if busy, ok := calls.(interface{ OnBusy(func(wacall.BusyOffer)) }); ok {
+		busy.OnBusy(run.busyOffer)
+	}
 	wa.attachGroups(ctx, run)
 	wa.calls.active.Store(run)
 	if cli.IsLoggedIn() {

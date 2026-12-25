@@ -14,7 +14,9 @@ connector. `call_bridge.enabled` defaults to false. True only permits opt-in via
 a WhatsApp DM to ring Matrix before dialing. Each login gets its own call slot.
 Calls use temporary, non-federated, unencrypted private rooms and require double
 puppeting. `ring_timeout` defaults to 45s per side and `cleanup_retry_interval`
-to 10m for failed room removals. Live calls have no duration limit. The optional
+to 10m for failed room removals. Live calls have no duration limit. A WhatsApp
+websocket drop shorter than 15 s keeps the call, and a second caller gets a missed-call
+notice instead of a decline; see [CALLS.md](CALLS.md). The optional
 `authoriser_url` overrides MatrixRTC discovery.
 Experimental 1:1 video also requires `call_bridge.video: true` (default false).
 Use `!wa call video` in a DM to start with video. Review the

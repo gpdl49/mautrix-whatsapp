@@ -535,6 +535,9 @@ func (s *fcbState) cloneFrom(o *fcbState) {
 
 // CelpEncoder is the persistent encode-side CELP state.
 type CelpEncoder struct {
+	fcbScratch     *fcbSearchScratch
+	fcbBest        [smplCelpMaxRates]fcbState
+	fcbD           [3][]float32
 	stateWghtBuf   []float32
 	stateErrLpcSyn [SmplLPCOrder]float32
 	hanningWin     []float32
@@ -739,6 +742,27 @@ func newFcbSearchScratch() *fcbSearchScratch {
 	}
 }
 
+func (s *fcbState) zero() {
+	clear(s.pulsePositions)
+	clear(s.pulseSigns)
+	clear(s.num)
+	clear(s.den)
+}
+
+// reset returns the scratch to its freshly allocated (all-zero) state.
+func (sc *fcbSearchScratch) reset() {
+	for i := range sc.fcbStates {
+		for j := range sc.fcbStates[i] {
+			sc.fcbStates[i][j].zero()
+		}
+	}
+	clear(sc.fcbs)
+	clear(sc.fcbCandidates)
+	clear(sc.uniqueSgntr)
+	sc.readIdx, sc.writeIdx = 0, 1
+	sc.fcbsSize, sc.fcbCandidatesSize, sc.uniqueSgntrSize = 0, 0, 0
+}
+
 func (sc *fcbSearchScratch) swapRw() { sc.readIdx, sc.writeIdx = sc.writeIdx, sc.readIdx }
 
 func (sc *fcbSearchScratch) isUnique(sgntr uint64) bool {
@@ -876,11 +900,22 @@ func (e *CelpEncoder) smplFcbSearchDeldec(d []float32, pitchSharp float32, lag i
 	pulses *[smplCelpMaxRates][smplMaxPulsesPerSf]int16, nPulses *[smplCelpMaxRates]int16, wnrg, gainFromSearch, fcbWnrg *[smplCelpMaxRates]float32) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/ed12f359a086b28e807ba236f0977af1000859fe/wacore/src/voip/mlow/smpl_celp.rs#L1247-L1494
 	fcbSubfrlen := e.fcbSubfrlen
-	sc := newFcbSearchScratch()
-
-	dNew := make([]float32, smplMaxSfLen)
-	dAbs := make([]float32, smplMaxSfLen)
-	dSign := make([]float32, smplMaxSfLen)
+	if e.fcbScratch == nil || freshScratch {
+		e.fcbScratch = newFcbSearchScratch()
+		e.fcbBest = [smplCelpMaxRates]fcbState{newFcbState(), newFcbState()}
+		for i := range e.fcbD {
+			e.fcbD[i] = make([]float32, smplMaxSfLen)
+		}
+	}
+	sc := e.fcbScratch
+	sc.reset()
+	for i := range e.fcbBest {
+		e.fcbBest[i].zero()
+	}
+	for i := range e.fcbD {
+		clear(e.fcbD[i])
+	}
+	dNew, dAbs, dSign := e.fcbD[0], e.fcbD[1], e.fcbD[2]
 	phi0 := e.phi[0]
 
 	if pitchSharp != 0.0 && lag > 0 && lag < int32(fcbSubfrlen) {
@@ -901,7 +936,7 @@ func (e *CelpEncoder) smplFcbSearchDeldec(d []float32, pitchSharp float32, lag i
 	sc.readIdx = 0
 	sc.writeIdx = 1
 	var bestFcb [smplCelpMaxRates]fcb
-	bestFcbState := [smplCelpMaxRates]fcbState{newFcbState(), newFcbState()}
+	bestFcbState := &e.fcbBest
 	var nrgThr [smplCelpMaxRates]float32
 
 	{

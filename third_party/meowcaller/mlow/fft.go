@@ -61,7 +61,8 @@ func fftRec(x []cpx, stride, n int, sign float32, out []cpx) {
 		return
 	}
 	m := n / p
-	sub := make([]cpx, n)
+	bp := getCpx(n)
+	sub := *bp
 	for q := 0; q < p; q++ {
 		fftRec(x[q*stride:], stride*p, m, sign, sub[q*m:(q+1)*m])
 	}
@@ -75,7 +76,27 @@ func fftRec(x []cpx, stride, n int, sign float32, out []cpx) {
 		}
 		out[k] = acc
 	}
+	putCpx(bp)
 }
+
+// cpxPool holds FFT scratch. Callers write every element before reading it.
+// freshScratch makes the encoder allocate its search and FFT scratch on every
+// use, as before scratch reuse. Only tests set it, to prove reuse is bit-exact.
+var freshScratch bool
+
+var cpxPool = sync.Pool{New: func() any { b := make([]cpx, 0, 1024); return &b }}
+
+// getCpx returns scratch of length n with unspecified contents.
+func getCpx(n int) *[]cpx {
+	bp := cpxPool.Get().(*[]cpx)
+	if cap(*bp) < n || freshScratch {
+		*bp = make([]cpx, n)
+	}
+	*bp = (*bp)[:n]
+	return bp
+}
+
+func putCpx(bp *[]cpx) { cpxPool.Put(bp) }
 
 // twiddleKey identifies one fftRec twiddle table.
 type twiddleKey struct {
@@ -126,11 +147,13 @@ func cfft(input, out []cpx, sign float32) {
 func rfftForwardOrdered(time, f []float32) {
 	// Source of truth: https://github.com/oxidezap/whatsapp-rust/blob/674e85164b35ca19115dfebcf605708d15951ee7/wacore/src/voip/mlow/smpl_perc.rs#L416-L432
 	n := len(time)
-	cin := make([]cpx, n)
+	cinp, specp := getCpx(n), getCpx(n)
+	defer putCpx(cinp)
+	defer putCpx(specp)
+	cin, spec := *cinp, *specp
 	for i := 0; i < n; i++ {
-		cin[i].re = time[i]
+		cin[i] = cpx{re: time[i]}
 	}
-	spec := make([]cpx, n)
 	cfft(cin, spec, -1.0)
 	f[0] = spec[0].re
 	f[1] = spec[n/2].re

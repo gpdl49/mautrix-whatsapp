@@ -33,3 +33,33 @@ H.264 sender, assembler and authenticated feedback. The local hooks allow
 opt-in preaccept, explicit video answer and placement, feedback requests,
 and outbound RTP orientation. The synthetic relay test uses FFmpeg when
 installed and independently checks both video directions and continued audio.
+
+Local robustness and performance patch (December 2026 review). New files:
+direct_homestacks.go (`Direct.SetPanicLogger`, recovered media panics logged at
+warn with the stack at debug, value reduced to its type unless it is a runtime
+error; `Stats.RTCPIn`, authenticated peer RTCP, for the bridge's inactivity
+timeout), group_roster_homestacks.go (roster cap of 128 connected devices and
+1024 entries, at most 8 epochs buffered ahead of their roster, and the call
+creator may only repeat roster devices and PIDs the call service already sent),
+group_audio_mixer_test.go, group_roster_homestacks_test.go, media_bench_test.go
+(`go test -run xxx -bench Media -benchmem .`) and mlow/digest_test.go. Hooks,
+each tagged `homestacks`:
+
+- direct.go: `panicLog` field, its Nop default in NewDirect, `RTCPIn` in
+  PacketStats and the `reportMediaPanic` call in recoverMedia.
+- direct_group.go: `rosterUpdateAllowed` in onGroupUpdate.
+- group_media_receive.go: `checkGroupRosterSize` and `ssrcCollides` (a
+  colliding device is left out instead of rejecting the whole roster) in
+  prepareGroupUpdateLocked, `skippedDevices`, and `makeRoomForPendingEpoch`
+  in ApplyGroupRawEpoch.
+- engine_media.go: `countPeerRTCP` after SRTCP authentication; the group
+  mixer goroutine starts with group mixing (`startMixer`), never in a 1:1
+  call; per-packet and per-frame diag map literals and RMS passes only run
+  with a recorder.
+- group_audio_mixer.go: fixed per-participant buffers compacted in place, a
+  reused chunk buffer and ID slice, and an in-place framer.
+- mlow: encoder FCB search scratch, pitch search scratch and lag cache reuse,
+  pooled FFT buffers, `cdfWindow` table subslices; the decoder reuses FFT
+  buffers. `freshScratch` (tests only) restores fresh buffers so
+  `TestScratchReuseIsBitExact` can compare both on any architecture, and
+  `TestCodecOutputDigest` pins arm64 digests.

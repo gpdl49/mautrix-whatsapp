@@ -481,48 +481,51 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 	}()
 	audioMixer := newParticipantAudioMixer()
 	var audioSinkFramer participantAudioSinkFramer
-	go func() {
-		defer e.recoverMedia(callID)
-		ticker := time.NewTicker(time.Duration(participantAudioMixChunkSamples) * time.Second / SampleRate)
-		defer ticker.Stop()
-		playoutStarted := false
-		var writeFailures uint64
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			if !groupMixing.Load() {
-				continue
-			}
-			_, sink := callPlayerSink(call)
-			if sink == nil {
-				continue
-			}
-			chunk, ok := audioMixer.MixChunk()
-			if !ok {
-				continue
-			}
-			frame, ok := audioSinkFramer.Push(chunk)
-			if !ok {
-				continue
-			}
-			if err := sink.WriteFrame(frame); err != nil {
-				if writeFailures++; writeFailures == 1 {
-					log.Warn().Err(err).Msg("failed to write mixed WhatsApp audio")
+	// homestacks: the 100 Hz mixer only runs once group mixing starts, never in a 1:1 call.
+	startMixer := sync.OnceFunc(func() {
+		go func() {
+			defer e.recoverMedia(callID)
+			ticker := time.NewTicker(time.Duration(participantAudioMixChunkSamples) * time.Second / SampleRate)
+			defer ticker.Stop()
+			playoutStarted := false
+			var writeFailures uint64
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
 				}
-				continue
+				if !groupMixing.Load() {
+					continue
+				}
+				_, sink := callPlayerSink(call)
+				if sink == nil {
+					continue
+				}
+				chunk, ok := audioMixer.MixChunk()
+				if !ok {
+					continue
+				}
+				frame, ok := audioSinkFramer.Push(chunk)
+				if !ok {
+					continue
+				}
+				if err := sink.WriteFrame(frame); err != nil {
+					if writeFailures++; writeFailures == 1 {
+						log.Warn().Err(err).Msg("failed to write mixed WhatsApp audio")
+					}
+					continue
+				}
+				if !playoutStarted {
+					playoutStarted = true
+					log.Info().
+						Int("prefill_ms", participantAudioMixerPrefillSamples*1000/SampleRate).
+						Int("chunk_ms", participantAudioMixChunkSamples*1000/SampleRate).
+						Msg("started participant-mixed inbound audio playout")
+				}
 			}
-			if !playoutStarted {
-				playoutStarted = true
-				log.Info().
-					Int("prefill_ms", participantAudioMixerPrefillSamples*1000/SampleRate).
-					Int("chunk_ms", participantAudioMixChunkSamples*1000/SampleRate).
-					Msg("started participant-mixed inbound audio playout")
-			}
-		}
-	}()
+		}()
+	})
 	txPipe, err := NewMediaPipeline(callKey, selfLID, peerLID, ssrc, FrameSamples, WithLogger(log))
 	if err != nil {
 		return err
@@ -647,6 +650,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 						log.Warn().Err(err).Msg("failed to drain direct audio before group playout")
 					}
 					groupMixing.Store(true)
+					startMixer() // homestacks
 					audioPlayoutMu.Unlock()
 				}
 			}
@@ -701,10 +705,12 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				}
 				continue
 			}
-			e.c.diag.Emit("media_out", map[string]any{
-				"frame": txCount, "frame_samples": len(frame), "pcm_rms": rmsFloat32(frame),
-				"payload_len": len(payload), "packet_len": len(packet),
-			})
+			if e.c.diag != nil { // homestacks: no per-frame map or RMS pass with diagnostics off
+				e.c.diag.Emit("media_out", map[string]any{
+					"frame": txCount, "frame_samples": len(frame), "pcm_rms": rmsFloat32(frame),
+					"payload_len": len(payload), "packet_len": len(packet),
+				})
+			}
 			if _, err := ch.Send(packet); err != nil {
 				if d := e.direct; d != nil {
 					d.Stats.SendFailures.Add(1)
@@ -860,6 +866,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		activeParticipantIDs := audioReceivers.ActiveParticipantIDs()
 		audioMixer.Retain(activeParticipantIDs)
 		groupMixing.Store(shouldStartParticipantMixing(activeParticipantIDs))
+		if groupMixing.Load() {
+			startMixer() // homestacks
+		}
 	}
 
 	// WhatsApp associates the RTP streams with an SRTCP session. Periodic compound
@@ -976,10 +985,12 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		}
 		packetKind := relay.ClassifyRelayPacket(pkt)
 		isRTP := packetKind == relay.RelayPacketRtp
-		e.c.diag.Emit("relay", map[string]any{
-			"event": "packet_in", "bytes": n, "is_rtp": isRTP,
-			"group_wrapped": groupWrapped, "group_header_bytes": n - len(pkt),
-		})
+		if e.c.diag != nil { // homestacks: no per-packet maps with diagnostics off
+			e.c.diag.Emit("relay", map[string]any{
+				"event": "packet_in", "bytes": n, "is_rtp": isRTP,
+				"group_wrapped": groupWrapped, "group_header_bytes": n - len(pkt),
+			})
+		}
 		switch packetKind {
 		case relay.RelayPacketRtcp:
 			senderSsrc, ok := rtp.ParseRtcpSenderSsrc(pkt)
@@ -996,6 +1007,7 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 				})
 				continue
 			}
+			e.countPeerRTCP() // homestacks: inactivity timeout
 			if rtcpIn++; rtcpIn == 1 {
 				log.Info().Uint32("ssrc", senderSsrc).Uint32("index", index).Msg("first authenticated peer SRTCP received")
 			}
@@ -1166,7 +1178,9 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 					})
 				}
 				videoWireFrame++
-				e.c.diag.Emit("video", map[string]any{"event": "frame", "ssrc": vh.Ssrc, "bytes": len(frame)})
+				if e.c.diag != nil { // homestacks
+					e.c.diag.Emit("video", map[string]any{"event": "frame", "ssrc": vh.Ssrc, "bytes": len(frame)})
+				}
 				deliveredParticipantFrame := false
 				if call != nil {
 					deliveredParticipantFrame = call.dispatchParticipantVideoFrame(ParticipantVideoFrame{
@@ -1237,19 +1251,21 @@ func (e *engine) runMedia(ctx context.Context, callID string, call *Call, callKe
 		}
 		lateAudio.accept(vh.Ssrc, vh.SequenceNumber)
 		audioReception.Observe(audio.SSRC, vh.SequenceNumber, audio.Timestamp, uint64(time.Now().UnixMilli()), SampleRate)
-		e.c.diag.Emit("rtp", map[string]any{
-			"event": "in", "ssrc": audio.SSRC, "seq": vh.SequenceNumber,
-			"ts": audio.Timestamp, "pt": vh.PayloadType, "marker": vh.Marker,
-			"participant_id": audio.ParticipantID, "pid": audio.PID, "has_pid": audio.HasPID,
-		})
-		e.c.diag.Emit("srtp", map[string]any{
-			"event": "frame_authenticated", "ssrc": audio.SSRC, "seq": vh.SequenceNumber,
-			"participant_id": audio.ParticipantID, "pid": audio.PID, "has_pid": audio.HasPID,
-		})
-		e.c.diag.Emit("media_in", map[string]any{
-			"seq": vh.SequenceNumber, "samples": len(audio.PCM),
-			"pcm_rms": rmsFloat32(audio.PCM), "participant_id": audio.ParticipantID,
-		})
+		if e.c.diag != nil { // homestacks: no per-packet maps or RMS pass with diagnostics off
+			e.c.diag.Emit("rtp", map[string]any{
+				"event": "in", "ssrc": audio.SSRC, "seq": vh.SequenceNumber,
+				"ts": audio.Timestamp, "pt": vh.PayloadType, "marker": vh.Marker,
+				"participant_id": audio.ParticipantID, "pid": audio.PID, "has_pid": audio.HasPID,
+			})
+			e.c.diag.Emit("srtp", map[string]any{
+				"event": "frame_authenticated", "ssrc": audio.SSRC, "seq": vh.SequenceNumber,
+				"participant_id": audio.ParticipantID, "pid": audio.PID, "has_pid": audio.HasPID,
+			})
+			e.c.diag.Emit("media_in", map[string]any{
+				"seq": vh.SequenceNumber, "samples": len(audio.PCM),
+				"pcm_rms": rmsFloat32(audio.PCM), "participant_id": audio.ParticipantID,
+			})
+		}
 		mixedMode := groupMixing.Load()
 		func() {
 

@@ -69,7 +69,15 @@ The call worker reserves one slot per login. Each side gets its own ring timeout
 including setup. There is no limit on connected duration. The first successful
 Matrix media connection allows WhatsApp answer or dial. Each reader feeds the
 other leg's bounded writer directly. Either disconnect cancels both readers.
-A second incoming offer is declined as busy. While active, the login bypasses
+A second 1:1 offer during a call is not declined: a decline from the bridge, a
+linked device, would stop the user's phone ringing too. It does not ring in Matrix;
+the caller's chat gets "Missed WhatsApp call while in another call." once per call.
+A WhatsApp websocket drop does not end a call: media runs over the UDP relay and the
+socket usually reconnects within a second. The call ends only if the socket stays
+down for 15 s (`pkg/wacall`; the connector backs this up after 20 s), or at once on
+logout or another permanent disconnect. A live 1:1 call also ends after 60 s with
+nothing from the WhatsApp peer on the relay. A muted peer still sends RTCP sender
+reports, so this only catches a peer that vanished without hanging up. While active, the login bypasses
 the legacy 1:1 auto-decline and call-start notice. If room setup or Matrix ringing
 fails, the worker rejects the offer once and uses that login's configured
 auto-reply, including cooldown. A missed ring, phone answer or failure after the
@@ -123,7 +131,8 @@ The fork owns `homestacks_call_bridge_version` and three tables. The login opt-i
 in `homestacks_call_bridge_login` is revoked when the upstream login is deleted.
 `homestacks_call_bridge_wa` stores opaque recovery data as soon as an offer or
 outgoing handle is available. A connected adapter calls `EndStale` for rows from
-before attachment. Failed attempts are retried on reconnect. Rows older than four
+before attachment. Failed attempts are retried on reconnect, and every 30 s while
+connected. A terminate that fails when a call ends is retried the same way. Rows older than four
 hours or belonging to disabled logins are discarded. No adapter is attached to
 recover a disabled login.
 

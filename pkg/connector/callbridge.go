@@ -11,6 +11,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/callmedia"
+	"go.mau.fi/mautrix-whatsapp/pkg/wacall"
 )
 
 // A run belongs to one login, never to the Matrix user or the contact. Only
@@ -31,11 +32,23 @@ type callBridgeRun struct {
 	fallback func(context.Context, callmedia.IncomingCall)
 	groups   *groupRun
 
-	mu      sync.Mutex
-	current context.CancelFunc
-	workers sync.WaitGroup
-	stale   []staleCall
+	mu       sync.Mutex
+	current  context.CancelFunc
+	workers  sync.WaitGroup
+	stale    []staleCall
+	retrying bool        // a stale cleanup retry is scheduled
+	down     *time.Timer // ends the current call if WhatsApp stays disconnected
+	downGen  uint64
 }
+
+// callReconnectGrace: a dropped WhatsApp websocket usually reconnects within
+// a second, and media runs over the UDP relay. pkg/wacall ends its own call
+// after 15 s; this backstop covers setup phases with no WhatsApp call yet.
+var callReconnectGrace = 20 * time.Second
+
+// staleRetryInterval spaces retries of a failed WhatsApp terminate while the
+// connection stays up (a reconnect retries at once).
+var staleRetryInterval = 30 * time.Second
 
 type callPhase string
 
@@ -63,6 +76,7 @@ type bridgedCall struct {
 	matrix, whatsapp callmedia.Leg
 	members          []string // to ring in an outgoing group call
 	failure          error
+	tracked          time.Time // when the recovery row was written
 }
 
 // start reserves the slot synchronously so two simultaneous offers can't win.
@@ -117,17 +131,55 @@ func (r *callBridgeRun) reserve(c *bridgedCall) bool {
 	return true
 }
 
+// busyOffer: a second 1:1 call arrived during a call on this login. It is not
+// declined (that would stop the user's phone ringing too); post a missed-call
+// notice in the caller's chat instead. WhatsApp may repeat an offer.
+func (r *callBridgeRun) busyOffer(o wacall.BusyOffer) {
+	if r.ctx.Err() != nil || !callReplies.markCall(time.Now(), string(r.login), o.ID) {
+		return
+	}
+	body := "Missed WhatsApp call while in another call."
+	if o.Video {
+		body = "Missed WhatsApp video call while in another call."
+	}
+	r.notice("busy-"+o.ID, o.PeerJID, body)
+}
+
+// interrupt: WhatsApp disconnected. Keep the call through callReconnectGrace.
 func (r *callBridgeRun) interrupt() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.current != nil {
-		r.current()
+	if r.ctx.Err() != nil || r.down != nil {
+		return
+	}
+	r.downGen++
+	gen := r.downGen
+	r.down = time.AfterFunc(callReconnectGrace, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.down == nil || r.downGen != gen {
+			return
+		}
+		r.down = nil
+		if r.current != nil {
+			r.log.Info().Msg("WhatsApp stayed disconnected, ending the call")
+			r.current()
+		}
+	})
+}
+
+// reconnected must be called with r.mu held.
+func (r *callBridgeRun) reconnected() {
+	if r.down != nil {
+		r.down.Stop()
+		r.down = nil
 	}
 }
 
 func (r *callBridgeRun) close() {
 	r.mu.Lock()
 	r.stop()
+	r.reconnected()
 	r.mu.Unlock()
 	r.wa.Close()
 	r.workers.Wait()
@@ -251,6 +303,7 @@ func (c *bridgedCall) persist(ctx context.Context, call interface {
 		c.log.Error().Msg("Could not persist call recovery data")
 		return false
 	}
+	c.tracked = time.Now()
 	return true
 }
 
@@ -298,6 +351,7 @@ func (c *bridgedCall) finish(ctx context.Context) {
 	}
 	if err != nil {
 		c.log.Warn().Msg("WhatsApp cleanup failed, retaining recovery record")
+		c.retryCleanup()
 	}
 	wg.Wait()
 	if c.room.RoomID != "" {

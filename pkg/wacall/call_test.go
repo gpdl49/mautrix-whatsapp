@@ -135,6 +135,8 @@ func TestTwoLoginsMediaAndSetupLifetime(t *testing.T) {
 		default:
 		}
 		b.wa.DangerousInternals().DispatchEvent(&events.Disconnected{})
+		time.Sleep(reconnectGrace + time.Second) // the socket stays down
+		<-l2.Done()
 		if l2.EndReason() != "disconnected" || len(b.stale) == 0 {
 			t.Fatal("disconnect ignored")
 		}
@@ -244,6 +246,9 @@ func TestRecoveryAndReconnect(t *testing.T) {
 			return nil
 		}
 		di.DispatchEvent(&events.Disconnected{})
+		time.Sleep(reconnectGrace + time.Second) // the socket stays down
+		<-c.done
+		synctest.Wait() // the end report shares the log buffer
 		di.DispatchEvent(&events.Connected{})
 		synctest.Wait()
 		if count != 1 || !strings.Contains(log.String(), `"status":"ack"`) || strings.Contains(log.String(), route.To.User) {
