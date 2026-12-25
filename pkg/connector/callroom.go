@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -79,10 +81,16 @@ func (wa *WhatsAppClient) createCallRoom(ctx context.Context, name string) (id.R
 	// Deliberately unencrypted. Element Call's own `password` gives the media
 	// end-to-end encryption independently, and a throwaway account on the guest
 	// homeserver cannot participate in room encryption anyway.
-	roomID, err := bot.CreateRoom(ctx, &mautrix.ReqCreateRoom{
-		Name:       name,
-		Preset:     "public_chat",
-		Visibility: "private",
+	intent, ok := bot.(callRoomIntent)
+	if !ok {
+		return "", "", errors.New("call rooms need an appservice bot")
+	}
+	// ASIntent.CreateRoom applies portal encryption and federation defaults.
+	resp, err := intent.Matrix().Client.CreateRoom(ctx, &mautrix.ReqCreateRoom{
+		CreationContent: map[string]any{"m.federate": true},
+		Name:            name,
+		Preset:          "public_chat",
+		Visibility:      "private",
 		InitialState: []*event.Event{{
 			Type:     event.StateHistoryVisibility,
 			StateKey: ptr.Ptr(""),
@@ -96,12 +104,13 @@ func (wa *WhatsAppClient) createCallRoom(ctx context.Context, name string) (id.R
 		return "", "", fmt.Errorf("failed to create call room: %w", err)
 	}
 
+	roomID := resp.RoomID
 	// Join the user through their double puppet so the ring reaches them. If
 	// double puppeting is not set up we fall back to an invite, which still
 	// works but needs a tap before the call can ring.
 	if dp := wa.UserLogin.User.DoublePuppet(ctx); dp != nil {
 		if err := dp.EnsureJoined(ctx, roomID); err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).
+			zerolog.Ctx(ctx).Warn().
 				Msg("Failed to join the user to the call room; falling back to an invite")
 			_ = bot.EnsureInvited(ctx, roomID, wa.UserLogin.UserMXID)
 		}
@@ -182,7 +191,7 @@ var callRoomTimers sync.Map // id.RoomID -> context.CancelFunc
 // trackCallRoom persists a call room and schedules its cleanup.
 func (wc *WhatsAppConnector) trackCallRoom(ctx context.Context, rec callRoomRecord) {
 	if err := callStore.insertRoom(ctx, rec); err != nil {
-		zerolog.Ctx(ctx).Err(err).Stringer("room_id", rec.RoomID).
+		zerolog.Ctx(ctx).Error().Stringer("room_id", rec.RoomID).
 			Msg("Failed to store call room; it will not be cleaned up if the bridge restarts first")
 	}
 	wc.scheduleCallRoomCleanup(rec)
@@ -208,47 +217,100 @@ func (wc *WhatsAppConnector) scheduleCallRoomCleanup(rec callRoomRecord) {
 	}()
 }
 
-// cleanupCallRoom removes the user (through their double puppet) and the
-// bridge bot from a call room and forgets it. If the homeserver could not be
-// reached the record is kept and retried at the next startup.
+// The bot alone moderates the room, including removing the double puppet.
+// Leave last so transient failures can still be retried.
 func (wc *WhatsAppConnector) cleanupCallRoom(ctx context.Context, roomID id.RoomID, userMXID id.UserID) {
 	if cancel, ok := callRoomTimers.LoadAndDelete(roomID); ok {
 		cancel.(context.CancelFunc)()
 	}
-	// The timer's own context was just cancelled; do the work on a live one.
-	ctx = context.WithoutCancel(ctx)
-	log := wc.Bridge.Log.With().
-		Str("action", "call room cleanup").
-		Stringer("room_id", roomID).
-		Logger()
-	if userMXID != "" {
-		if user, err := wc.Bridge.GetExistingUserByMXID(ctx, userMXID); err != nil {
-			log.Debug().Err(err).Msg("Failed to look up the call room's user")
-		} else if user != nil {
-			if dp := user.DoublePuppet(ctx); dp != nil {
-				if err = dp.DeleteRoom(ctx, roomID, false); err != nil {
-					log.Debug().Err(err).Msg("Failed to remove the user from the expired call room")
+	store := callStore
+	remove := func(ctx context.Context) error {
+		bot, ok := wc.Bridge.Bot.(callRoomIntent)
+		if !ok {
+			return errors.New("missing bot intent")
+		}
+		client := bot.Matrix().Client
+		state, err := client.State(ctx, roomID)
+		if err == nil {
+			if liveCallRoom(state, time.Now()) {
+				// insertRoom updates only expires_at on conflict.
+				rec := callRoomRecord{RoomID: roomID, UserMXID: userMXID, ExpiresAt: time.Now().Add(callRoomReuseMargin)}
+				if err = store.insertRoom(ctx, rec); err != nil {
+					return err
+				}
+				wc.scheduleCallRoomCleanup(rec)
+				return nil
+			}
+			for mxid, member := range state[event.StateMember] {
+				if id.UserID(mxid) == client.UserID {
+					continue
+				}
+				switch member.Content.AsMember().Membership {
+				case event.MembershipJoin, event.MembershipInvite:
+					_, err = client.KickUser(ctx, roomID, &mautrix.ReqKickUser{UserID: id.UserID(mxid), Reason: "Call link expired"})
+					if err != nil && !isPermanentMatrixError(err) {
+						return err
+					}
 				}
 			}
+			_, err = client.LeaveRoom(ctx, roomID)
 		}
+		if err != nil && !isPermanentMatrixError(err) {
+			return err
+		}
+		return store.deleteRoom(ctx, roomID)
 	}
-	if err := wc.Bridge.Bot.DeleteRoom(ctx, roomID, false); err != nil && !isPermanentMatrixError(err) {
-		log.Warn().Err(err).Msg("Failed to clean up the call room; will retry at the next startup")
-		return
-	} else if err != nil {
-		log.Debug().Err(err).Msg("Call room is already gone")
-	} else {
-		log.Debug().Msg("Cleaned up call room")
-	}
-	if err := callStore.deleteRoom(ctx, roomID); err != nil {
-		log.Err(err).Msg("Failed to forget cleaned up call room")
+	attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if err := remove(attempt); err != nil {
+		wc.Bridge.Log.Warn().Stringer("room_id", roomID).Msg("Call room cleanup failed, will retry")
+		interval := wc.Config.CallBridge.CleanupRetryInterval
+		if interval <= 0 {
+			interval = 10 * time.Minute
+		}
+		go retryRoomCleanup(wc.Bridge.BackgroundCtx, interval, remove)
 	}
 }
 
-// isPermanentMatrixError reports whether retrying err is pointless: the
-// homeserver answered, and said no (e.g. the bot is no longer in the room).
+// Empty state clears membership. Legacy clients may bundle devices in a
+// memberships array. Use the same four-hour default as pkg/rtccall.
+func liveCallRoom(state mautrix.RoomStateMap, now time.Time) bool {
+	for typ, events := range state {
+		if !slices.Contains(callRoomMemberEvents, typ.Type) {
+			continue
+		}
+		for _, evt := range events {
+			if members, ok := evt.Content.Raw["memberships"].([]any); ok {
+				for _, entry := range members {
+					member, _ := entry.(map[string]any)
+					if liveCallMember(member, evt.Timestamp, now) {
+						return true
+					}
+				}
+			} else if liveCallMember(evt.Content.Raw, evt.Timestamp, now) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func liveCallMember(content map[string]any, start int64, now time.Time) bool {
+	if len(content) == 0 {
+		return false
+	}
+	if created, ok := content["created_ts"].(float64); ok {
+		start = int64(created)
+	}
+	ttl, ok := content["expires"].(float64)
+	if !ok {
+		ttl = float64((4 * time.Hour).Milliseconds())
+	}
+	return ttl > 0 && (start == 0 && content["created_ts"] == nil || float64(now.UnixMilli()-start) < ttl)
+}
+
 func isPermanentMatrixError(err error) bool {
 	var httpErr mautrix.HTTPError
 	return errors.As(err, &httpErr) && httpErr.Response != nil &&
-		httpErr.Response.StatusCode >= 400 && httpErr.Response.StatusCode < 500
+		(httpErr.Response.StatusCode == http.StatusForbidden || httpErr.Response.StatusCode == http.StatusNotFound)
 }

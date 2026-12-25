@@ -21,6 +21,8 @@ type Direct struct {
 	attach func(*Call, Route) bool
 	Stats  PacketStats
 	group  directGroup
+
+	panicLog zerolog.Logger // homestacks: media panic reporting
 }
 
 // Route holds only the addressing needed for a later terminate.
@@ -35,12 +37,13 @@ type PacketStats struct {
 	RelaySelected, Allocated, Reported                              atomic.Bool
 	FirstAudio                                                      atomic.Int64
 	EpochsMissed                                                    atomic.Uint64 // Group devices we could not give our key to.
+	RTCPIn                                                          atomic.Uint64 // homestacks: authenticated peer RTCP, for the inactivity timeout
 }
 
 func NewDirect(ctx context.Context, wa *whatsmeow.Client, send func(context.Context, waBinary.Node) error, attach func(*Call, Route) bool) *Direct {
 	c := &Client{wa: wa, log: zerolog.Nop(), offerGate: func(o IncomingOffer) bool { return !o.Group }}
 	c.eng = newEngine(c)
-	d := &Direct{ctx: ctx, client: c, attach: attach}
+	d := &Direct{ctx: ctx, client: c, attach: attach, panicLog: zerolog.Nop()}
 	c.eng.direct = d
 	c.eng.sendCallNode = send
 	return d
@@ -127,7 +130,8 @@ func (e *engine) rejectDevice(ev *events.CallReject, reason string) {
 }
 
 func (e *engine) recoverMedia(id string) {
-	if recover() != nil {
+	if v := recover(); v != nil {
+		e.reportMediaPanic(v) // homestacks: media panic reporting
 		e.finishCall(id, "media_panic")
 	}
 }

@@ -91,6 +91,7 @@ type preparedParticipantReceiveUpdate struct {
 	epochTransactionID          uint32
 	epochRawKey                 []byte
 	replaceInstalledEpoch       bool
+	skippedDevices              int // homestacks: left out for an SSRC collision
 }
 
 type participantReceiveRegistry struct {
@@ -283,6 +284,9 @@ func (r *participantReceiveRegistry) prepareGroupUpdateLocked(
 		byAppDataSSRC: make(map[uint32]*participantAudioReceiver),
 		bySRTCPSSRC:   make(map[uint32]*participantAudioReceiver),
 	}
+	if err := checkGroupRosterSize(update); err != nil { // homestacks: roster cap
+		return nil, err
+	}
 	hasConnectedRemotePID := false
 	for _, participant := range update.Participants {
 		if participant.State != "connected" {
@@ -302,7 +306,12 @@ func (r *participantReceiveRegistry) prepareGroupUpdateLocked(
 				prepared.clear(true)
 				return nil, fmt.Errorf("meowcaller: duplicate group participant device %s", participantID)
 			}
+			if _, exists := prepared.byPID[device.PID]; exists {
+				prepared.clear(true)
+				return nil, fmt.Errorf("meowcaller: duplicate group participant PID %d", device.PID)
+			}
 			receiver := r.byDeviceID[participantID]
+			created := false
 			if receiver == nil {
 				var err error
 				receiver, err = r.newReceiver(participant.JID, device.JID, device.PID, true)
@@ -310,29 +319,21 @@ func (r *participantReceiveRegistry) prepareGroupUpdateLocked(
 					prepared.clear(true)
 					return nil, err
 				}
+				created = true
+			}
+			// homestacks: derived SSRCs can collide by chance. Leave out the
+			// colliding device instead of rejecting the whole roster.
+			if prepared.ssrcCollides(receiver) {
+				if created {
+					clearParticipantReceiverKeys(receiver)
+				}
+				prepared.skippedDevices++
+				continue
+			}
+			if created {
 				prepared.newReceivers = append(prepared.newReceivers, receiver)
 			}
-			if _, exists := prepared.byPID[device.PID]; exists {
-				prepared.clear(true)
-				return nil, fmt.Errorf("meowcaller: duplicate group participant PID %d", device.PID)
-			}
-			if _, exists := prepared.bySSRC[receiver.ssrc]; exists {
-				prepared.clear(true)
-				return nil, fmt.Errorf("meowcaller: duplicate group participant SSRC %d", receiver.ssrc)
-			}
-			if _, exists := prepared.byVideoSSRC[receiver.videoSSRC]; exists {
-				prepared.clear(true)
-				return nil, fmt.Errorf("meowcaller: duplicate group participant video SSRC %d", receiver.videoSSRC)
-			}
-			if _, exists := prepared.byAppDataSSRC[receiver.appDataSSRC]; exists {
-				prepared.clear(true)
-				return nil, fmt.Errorf("meowcaller: duplicate group participant app-data SSRC %d", receiver.appDataSSRC)
-			}
 			for _, streamSSRC := range receiver.streamSSRCs {
-				if _, exists := prepared.bySRTCPSSRC[streamSSRC]; exists {
-					prepared.clear(true)
-					return nil, fmt.Errorf("meowcaller: duplicate group participant stream SSRC %d", streamSSRC)
-				}
 				prepared.bySRTCPSSRC[streamSSRC] = receiver
 			}
 			prepared.byDeviceID[participantID] = receiver
@@ -580,6 +581,9 @@ func (r *participantReceiveRegistry) ApplyGroupRawEpoch(transactionID uint32, ra
 				return nil
 			}
 			return fmt.Errorf("meowcaller: conflicting group raw epoch for transaction %d", transactionID)
+		}
+		if !r.makeRoomForPendingEpoch(transactionID) { // homestacks: bounded
+			return fmt.Errorf("meowcaller: too many pending group raw epochs")
 		}
 		r.pendingEpochs[transactionID] = bytes.Clone(rawKey)
 		return nil

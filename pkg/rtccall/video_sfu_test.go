@@ -74,7 +74,7 @@ rtc:
 	defer func() { stop(); wg.Wait() }()
 	opts := callmedia.VideoOptions{Height: 480, MaxEncoders: 2}
 	a := leg{k: &call{life: ctx, sfu: &sfuConn{room: bridge}, videoIdentities: map[string]bool{"element": true}, log: zerolog.Nop()}}
-	b := cameras{element, func(s string) bool { return s == "bridge" }, zerolog.Nop(), opts}
+	b := cameras{room: element, allowed: func(s string) bool { return s == "bridge" }, log: zerolog.Nop(), opts: opts}
 	fromWA, toWA, toElement := callmedia.NewVideoStream(), callmedia.NewVideoStream(), callmedia.NewVideoStream()
 	wg.Go(func() { a.RunVideo(ctx, toWA, fromWA, opts) })
 	wg.Go(func() { b.receive(ctx, toElement) })

@@ -59,6 +59,7 @@ type fakeCallLeg struct {
 	read          chan struct{}
 	once          sync.Once
 	hung          atomic.Int32
+	hangupFails   atomic.Bool
 }
 
 func fakeLeg() *fakeCallLeg {
@@ -69,6 +70,9 @@ func (l *fakeCallLeg) Done() <-chan struct{} { return l.done }
 func (l *fakeCallLeg) EndReason() string     { return "ended" }
 func (l *fakeCallLeg) Hangup(ctx context.Context) error {
 	l.hung.Add(1)
+	if l.hangupFails.Load() {
+		return errors.New("terminate not acknowledged")
+	}
 	return ctx.Err()
 }
 func (l *fakeCallLeg) ReadFrame(ctx context.Context) ([]float32, error) {
@@ -212,7 +216,10 @@ func TestCallBridgeIncomingEndsDuringJoin(t *testing.T) {
 }
 
 func TestCallBridgeTeardown(t *testing.T) {
-	for _, end := range []string{"both", "disconnect", "logout", "shutdown", "off", "audio error", "whatsapp", "matrix"} {
+	grace := callReconnectGrace
+	callReconnectGrace = 200 * time.Millisecond
+	t.Cleanup(func() { callReconnectGrace = grace })
+	for _, end := range []string{"both", "disconnect", "reconnect", "logout", "shutdown", "off", "audio error", "whatsapp", "matrix"} {
 		t.Run(end, func(t *testing.T) {
 			f := testCalls(t, testCallStore(t), "one")
 			wa := &WhatsAppClient{Main: &WhatsAppConnector{callDB: f.r.store}}
@@ -235,6 +242,19 @@ func TestCallBridgeTeardown(t *testing.T) {
 				wg.Wait()
 			case "disconnect":
 				wa.callsConnected(false)
+				time.Sleep(callReconnectGrace / 2)
+				if a.hung.Load() != 0 || b.hung.Load() != 0 {
+					t.Fatal("ended within the reconnect grace")
+				}
+			case "reconnect": // a transient drop keeps the call
+				wa.callsConnected(false)
+				time.Sleep(callReconnectGrace / 4)
+				wa.callsConnected(true)
+				time.Sleep(2 * callReconnectGrace)
+				if a.hung.Load() != 0 || b.hung.Load() != 0 {
+					t.Fatal("transient disconnect ended the call")
+				}
+				close(b.done)
 			case "logout":
 				wa.disconnectCalls()
 			case "shutdown":

@@ -17,11 +17,14 @@
 package connector
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"text/template"
+	"text/template/parse"
 	"time"
 
+	"github.com/rs/zerolog"
 	up "go.mau.fi/util/configupgrade"
 )
 
@@ -99,14 +102,14 @@ func (c *CallAutoReplyConfig) postProcess() error {
 		c.Message = defaultCallAutoReplyMessage
 	}
 	var err error
-	c.messageTemplate, err = parseCallReplyTemplate(c.Message)
+	c.messageTemplate, err = parseAdminCallReplyTemplate(c.Message)
 	if err != nil {
 		return fmt.Errorf("failed to parse call_auto_reply.message template: %w", err)
 	}
 	if c.InviteMessage == "" {
 		c.InviteMessage = defaultCallInviteMessage
 	}
-	c.inviteTemplate, err = parseCallReplyTemplate(c.InviteMessage)
+	c.inviteTemplate, err = parseAdminCallReplyTemplate(c.InviteMessage)
 	if err != nil {
 		return fmt.Errorf("failed to parse call_auto_reply.invite_message template: %w", err)
 	}
@@ -122,9 +125,9 @@ func (c *CallAutoReplyConfig) postProcess() error {
 	return nil
 }
 
-// parseCallReplyTemplate parses a message template and executes it once with
+// parseAdminCallReplyTemplate parses a message template and executes it once with
 // sample data so that references to unknown fields are caught early.
-func parseCallReplyTemplate(text string) (*template.Template, error) {
+func parseAdminCallReplyTemplate(text string) (*template.Template, error) {
 	tmpl, err := template.New("call_auto_reply").Option("missingkey=error").Parse(text)
 	if err != nil {
 		return nil, err
@@ -148,4 +151,83 @@ func renderCallReply(tmpl *template.Template, data callReplyTemplateData) (strin
 		return "", err
 	}
 	return strings.TrimSpace(buf.String()), nil
+}
+
+// User overrides are untrusted. Check every branch before executing anything.
+const (
+	maxCallReplyTemplateLen = 2000
+	maxCallReplyOutput      = 4096
+)
+
+var errCallReplySyntax = errors.New("use only text, {{.Field}} and {{if .Field}}…{{end}} with Name, Phone, Account, CallLink or CallType")
+
+func parseCallReplyTemplate(text string) (*template.Template, error) {
+	if len(text) > maxCallReplyTemplateLen {
+		return nil, fmt.Errorf("message exceeds %d bytes", maxCallReplyTemplateLen)
+	}
+	// Use a root name longer than the input so a definition cannot replace it.
+	tree := parse.New(strings.Repeat("_", maxCallReplyTemplateLen+1))
+	tree.Mode = parse.ParseComments
+	trees := make(map[string]*parse.Tree)
+	if _, err := tree.Parse(text, "{{", "}}", trees); err != nil || len(trees) != 1 || !validCallReplyList(tree.Root) {
+		return nil, errCallReplySyntax
+	}
+	return template.New("override").AddParseTree("override", tree)
+}
+
+func validCallReplyList(list *parse.ListNode) bool {
+	for _, node := range list.Nodes {
+		switch n := node.(type) {
+		case *parse.TextNode:
+		case *parse.ActionNode:
+			if !validCallReplyField(n.Pipe) {
+				return false
+			}
+		case *parse.IfNode:
+			if n.ElseList != nil || !validCallReplyField(n.Pipe) || !validCallReplyList(n.List) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validCallReplyField(pipe *parse.PipeNode) bool {
+	if len(pipe.Decl) != 0 || len(pipe.Cmds) != 1 || len(pipe.Cmds[0].Args) != 1 {
+		return false
+	}
+	field, ok := pipe.Cmds[0].Args[0].(*parse.FieldNode)
+	if !ok || len(field.Ident) != 1 {
+		return false
+	}
+	switch field.Ident[0] {
+	case "Name", "Phone", "Account", "CallLink", "CallType":
+		return true
+	}
+	return false
+}
+
+type callReplyBuffer struct{ buf strings.Builder }
+
+func (b *callReplyBuffer) Write(p []byte) (int, error) {
+	if len(p) > maxCallReplyOutput-b.buf.Len() {
+		return 0, errors.New("auto-reply too long")
+	}
+	return b.buf.Write(p)
+}
+
+func (c *CallAutoReplyConfig) renderReply(log *zerolog.Logger, message string, data callReplyTemplateData) (string, error) {
+	if message != c.Message {
+		tmpl, err := parseCallReplyTemplate(message)
+		if err == nil {
+			var out callReplyBuffer
+			if err = tmpl.Execute(&out, data); err == nil {
+				return strings.TrimSpace(out.buf.String()), nil
+			}
+		}
+		log.Info().Msg("Invalid or oversized call auto-reply override, using bridge default")
+	}
+	return renderCallReply(c.messageTemplate, data)
 }

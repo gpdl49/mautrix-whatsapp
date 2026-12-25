@@ -139,10 +139,14 @@ func (c *call) goLive() {
 	c.live = true
 	c.ticker = time.NewTicker(interval)
 	close(c.ready)
+	if c.group == nil { // a group call leaves by roster (aloneTimeout)
+		go c.watchMedia()
+	}
 }
 
 func (c *call) recoverSetup(err *error) {
-	if recover() != nil {
+	if v := recover(); v != nil {
+		c.login.logPanic("setup", v)
 		*err = errPanic
 		_ = c.end(context.Background(), "engine_panic", true)
 	}
@@ -226,7 +230,11 @@ func (c *call) end(ctx context.Context, reason string, notify bool) (err error) 
 	}
 	c.cancel()
 	if reason == "disconnected" && c.bound {
-		l.stale = c.RecoveryData()
+		if l.down {
+			l.stale = c.RecoveryData() // terminated on the next Connected
+		} else {
+			notify = true // the socket is back already
+		}
 	}
 	if !c.live {
 		close(c.ended)

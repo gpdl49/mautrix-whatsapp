@@ -43,7 +43,8 @@ func (c *call) send(ctx context.Context, node waBinary.Node) error {
 	go func() {
 		defer remove()
 		defer func() {
-			if recover() != nil {
+			if v := recover(); v != nil {
+				c.login.logPanic("ack", v)
 				_ = c.end(context.Background(), "ack_panic", true)
 			}
 		}()
@@ -60,7 +61,12 @@ func (c *call) send(ctx context.Context, node waBinary.Node) error {
 				return
 			}
 			if !isAck(ack) {
-				c.disconnected()
+				// The socket dropped before the ack. An unsent offer cannot
+				// be recovered; anything else waits out the reconnect grace.
+				if action == "offer" {
+					c.login.socketDown(false)
+					c.disconnected()
+				}
 				return
 			}
 			code := ackError(ack)

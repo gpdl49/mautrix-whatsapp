@@ -53,10 +53,13 @@ func (l leg) RunVideo(ctx context.Context, fromMX, toMX *callmedia.VideoStream, 
 				life, cancel := context.WithCancel(ctx)
 				done := make(chan struct{})
 				upright := callmedia.NewVideoStream()
-				go v.worker(func() { v.publish(life, upright) })
+				pause := make(chan time.Duration, 1)
+				go v.worker(func() { v.publish(life, upright, pauser(pause)) })
 				var encoders sync.WaitGroup
 				encoders.Go(func() {
-					v.worker(func() { callvideo.Upright(life, toMX, upright, opts, k.log) })
+					keepConverting(life, pause, func(ctx context.Context) {
+						v.worker(func() { callvideo.Upright(ctx, toMX, upright, opts, k.log) })
+					}, toMX.Discard)
 				})
 				encoders.Go(func() {
 					v.worker(func() { v.receive(life, fromMX) })
@@ -74,5 +77,56 @@ func (l leg) RunVideo(ctx context.Context, fromMX, toMX *callmedia.VideoStream, 
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// pauser asks keepConverting to pause, replacing a pause not yet taken.
+func pauser(pause chan time.Duration) func(time.Duration) {
+	return func(d time.Duration) {
+		for {
+			select {
+			case pause <- d:
+				return
+			default:
+			}
+			select {
+			case <-pause:
+			default:
+			}
+		}
+	}
+}
+
+// keepConverting runs convert until life ends. A pause stops it, which
+// releases its encoder, and starts it again after the delay. discard drops
+// the pictures that queued meanwhile.
+func keepConverting(life context.Context, pause <-chan time.Duration, convert func(context.Context), discard func()) {
+	for life.Err() == nil {
+		ctx, cancel := context.WithCancel(life)
+		done := make(chan struct{})
+		go func() { defer close(done); convert(ctx) }()
+		var delay time.Duration
+		select {
+		case <-life.Done():
+		case delay = <-pause:
+		case <-done:
+			// convert gave up on its own: wait for the call or a pause.
+			select {
+			case <-life.Done():
+			case delay = <-pause:
+			}
+		}
+		cancel()
+		<-done
+		if life.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-life.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+		discard()
 	}
 }

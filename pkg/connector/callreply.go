@@ -56,6 +56,7 @@ type callReplyTracker struct {
 	seenCalls map[string]time.Time
 	callers   map[callerKey]callerEntry
 	lastPrune time.Time
+	pending   map[callerKey]chan struct{}
 }
 
 // callerKey identifies a caller as seen by one login. Caller is the phone
@@ -91,12 +92,13 @@ const callSeenRetention = time.Hour
 // callRoomReuseMargin is how much life a call room must have left to be handed
 // to a caller again. A link to a room that is cleaned up seconds later is
 // worse than a fresh one.
-const callRoomReuseMargin = 2 * time.Minute
+const callRoomReuseMargin = 10 * time.Minute
 
 var callReplies = newCallReplyTracker()
 
 func newCallReplyTracker() *callReplyTracker {
 	return &callReplyTracker{
+		pending:   make(map[callerKey]chan struct{}),
 		seenCalls: make(map[string]time.Time),
 		callers:   make(map[callerKey]callerEntry),
 	}
@@ -113,6 +115,32 @@ func (t *callReplyTracker) markCall(now time.Time, loginID, callID string) bool 
 	}
 	t.seenCalls[key] = now
 	return true
+}
+
+// Serialize room creation, send and persistence for one caller. A redial
+// waits for the outcome so a failed send still allows another attempt.
+func (t *callReplyTracker) lockCaller(ctx context.Context, key callerKey) func() {
+	for {
+		t.lock.Lock()
+		done := t.pending[key]
+		if done == nil {
+			done = make(chan struct{})
+			t.pending[key] = done
+			t.lock.Unlock()
+			return func() {
+				t.lock.Lock()
+				delete(t.pending, key)
+				close(done)
+				t.lock.Unlock()
+			}
+		}
+		t.lock.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil
+		}
+	}
 }
 
 // inCooldown reports whether the caller was texted less than cooldown ago.
@@ -292,11 +320,14 @@ func (wa *WhatsAppClient) sendCallReply(ctx context.Context, meta types.BasicCal
 		dm = pn
 	}
 
+	decline := declineUnknown
 	if reject {
 		if err := wa.Client.RejectCall(ctx, caller, meta.CallID); err != nil {
+			decline = declineFailed
 			log.Error().Msg("Failed to reject incoming call")
 			log.Debug().Err(err).Msg("RejectCall error")
 		} else {
+			decline = declineSucceeded
 			log.Debug().Msg("Rejected incoming call")
 		}
 	}
@@ -315,8 +346,11 @@ func (wa *WhatsAppClient) sendCallReply(ctx context.Context, meta types.BasicCal
 
 	cfg := &wa.Main.Config.CallAutoReply
 	key := callerKey{LoginID: string(wa.UserLogin.ID), Caller: cooldownKey}
-	// Check the cooldown before anything else: a caller retrying during it
-	// gets neither another text nor another room.
+	unlock := callReplies.lockCaller(ctx, key)
+	if unlock == nil {
+		return
+	}
+	defer unlock()
 	cooling := callReplies.inCooldown(time.Now(), key, cfg.Cooldown)
 
 	// call-link: find or create the room the caller will be sent to. Element
@@ -357,13 +391,8 @@ func (wa *WhatsAppClient) sendCallReply(ctx context.Context, meta types.BasicCal
 	status := callReplyCooldown
 	if !cooling {
 		status = callReplyFailed
-		tmpl, err := parseCallReplyTemplate(message)
-		if err != nil {
-			log.Error().Msg("Invalid call auto-reply template, falling back to bridge config")
-			log.Debug().Err(err).Msg("Call auto-reply error")
-			tmpl = cfg.messageTemplate
-		}
-		replyText, err = renderCallReply(tmpl, data)
+		var err error
+		replyText, err = cfg.renderReply(log, message, data)
 		if err != nil {
 			log.Error().Msg("Failed to render call auto-reply")
 			log.Debug().Err(err).Msg("Call auto-reply error")
@@ -399,7 +428,7 @@ func (wa *WhatsAppClient) sendCallReply(ctx context.Context, meta types.BasicCal
 			StreamOrder:  time.Now().Unix(),
 		},
 		ID:                 waid.MakeFakeMessageID(chat, dm, "call-reply-"+meta.CallID),
-		Data:               callReplyNotice{Data: data, ReplyText: replyText, Status: status},
+		Data:               callReplyNotice{Data: data, ReplyText: replyText, Status: status, Decline: decline},
 		ConvertMessageFunc: convertCallReplyNotice,
 	})
 	if !res.Success {
@@ -438,7 +467,16 @@ const (
 	callReplyFailed
 )
 
+type declineResult int
+
+const (
+	declineUnknown declineResult = iota // bridge fallback handles rejection separately
+	declineSucceeded
+	declineFailed
+)
+
 type callReplyNotice struct {
+	Decline   declineResult
 	Data      callReplyTemplateData
 	ReplyText string
 	Status    callReplyStatus
@@ -454,8 +492,15 @@ func convertCallReplyNotice(_ context.Context, _ *bridgev2.Portal, _ bridgev2.Ma
 		who = "unknown caller"
 	}
 	var body, formatted strings.Builder
-	fmt.Fprintf(&body, "Declined incoming WhatsApp %s from %s.", callWord, who)
-	fmt.Fprintf(&formatted, "Declined incoming WhatsApp %s from <b>%s</b>.", html.EscapeString(callWord), html.EscapeString(who))
+	prefix := "Incoming"
+	switch n.Decline {
+	case declineSucceeded:
+		prefix = "Declined incoming"
+	case declineFailed:
+		prefix = "Failed to decline incoming"
+	}
+	fmt.Fprintf(&body, "%s WhatsApp %s from %s.", prefix, callWord, who)
+	fmt.Fprintf(&formatted, "%s WhatsApp %s from <b>%s</b>.", prefix, html.EscapeString(callWord), html.EscapeString(who))
 	switch n.Status {
 	case callReplySent:
 		fmt.Fprintf(&body, " Sent them: “%s”", n.ReplyText)

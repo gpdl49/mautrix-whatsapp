@@ -306,7 +306,10 @@ func (d *Direct) onGroupUpdate(envelope *signaling.CallControlEnvelope) {
 		return
 	}
 	if parsed, err := signaling.ParseGroupUpdate(&envelope.Action); err == nil {
-		d.applyGroup(groupCallUpdateFromSignaling(*parsed))
+		update := groupCallUpdateFromSignaling(*parsed)
+		if d.rosterUpdateAllowed(m, envelope.CallID, envelope.From, update) { // homestacks: roster authority
+			d.applyGroup(update)
+		}
 	}
 }
 

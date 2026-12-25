@@ -59,7 +59,8 @@ adapter leaves the existing WhatsApp offer handling in place.
 
 Use `!wa call-bridge [login ID] on|off|show` in the bot DM or a portal. The optional
 login ID accepts a leading plus. Without it the portal receiver or sole login wins.
-An ambiguous command lists the logins and their status. On attaches immediately to
+An ambiguous command lists the logins and their status. Once a login is selected,
+call commands use “your login” outside the bot DM to keep its number private. On attaches immediately to
 a running client or on its next connection. Off cancels the call and detaches the
 adapter. In a WhatsApp DM, `!wa call` (or `!wa call-bridge call`) dials through that
 DM's login only, and `!wa call video` starts with video. `!wa call link` sends an
@@ -69,7 +70,15 @@ The call worker reserves one slot per login. Each side gets its own ring timeout
 including setup. There is no limit on connected duration. The first successful
 Matrix media connection allows WhatsApp answer or dial. Each reader feeds the
 other leg's bounded writer directly. Either disconnect cancels both readers.
-A second incoming offer is declined as busy. While active, the login bypasses
+A second 1:1 offer during a call is not declined: a decline from the bridge, a
+linked device, would stop the user's phone ringing too. It does not ring in Matrix;
+the caller's chat gets "Missed WhatsApp call while in another call." once per call.
+A WhatsApp websocket drop does not end a call: media runs over the UDP relay and the
+socket usually reconnects within a second. The call ends only if the socket stays
+down for 15 s (`pkg/wacall`; the connector backs this up after 20 s), or at once on
+logout or another permanent disconnect. A live 1:1 call also ends after 60 s with
+nothing from the WhatsApp peer on the relay. A muted peer still sends RTCP sender
+reports, so this only catches a peer that vanished without hanging up. While active, the login bypasses
 the legacy 1:1 auto-decline and call-start notice. If room setup or Matrix ringing
 fails, the worker rejects the offer once and uses that login's configured
 auto-reply, including cooldown. A missed ring, phone answer or failure after the
@@ -91,7 +100,10 @@ Matrix, and turns WhatsApp pictures that a phone sends sideways, as phones
 usually do in portrait. A call can therefore use two encoders.
 `video_height` caps converted output at 480p or 720p. `video_encoders` limits
 concurrent conversions across all logins. Exhaustion or converter failure
-leaves audio and incoming video active, though possibly sideways. On Linux the first conversion attempt
+leaves audio and incoming video active, though possibly sideways. If LiveKit
+refuses to publish the WhatsApp camera, its converter stops, releasing the encoder,
+and publishing is retried on a keyframe after 1 s, doubling to 30 s, for as long as
+that SFU connection lasts. On Linux the first conversion attempt
 disables bridge core dumps for the process lifetime. Review the
 [codec decision, measurements and process isolation limits](pkg/callvideo/README.md)
 before enabling video.
@@ -117,13 +129,34 @@ The connector checks actual state before ringing and fails closed on encryption,
 unexpected members, missing joins or a non-invite join rule. Encrypted rooms
 produce an error log and follow the incoming fallback path.
 
+### Call links
+
+The [auto-reply and invite links](HOMESTACKS.md#call-links) use public, federating,
+unencrypted rooms. Redials during cooldown reuse a link only with at least ten
+minutes remaining. At expiry the bot checks both RTC membership event types
+and extends the deadline ten minutes while a call is live. It retries failed
+cleanup on the same interval as private room cleanup. Auto-reply notices report
+decline and text outcomes separately. Bridge fallback leaves the decline outcome
+unspecified because the call worker handles it separately.
+
+### SFU reconnection
+
+The LiveKit SDK resumes a dropped SFU connection on its own for 10 s. After that,
+or when the SDK starts a fresh session, the bridge closes the connection and joins
+again with a new token, for up to 45 s. A join that the closed connection's SDK
+already had in flight can still land up to its 10 s connect timeout later, and the
+SFU then removes the new connection as a duplicate identity. Within 15 s of a
+replacement the bridge treats that as a lost connection and joins again, at most
+twice a call. Any other removal by the SFU ends the call as `sfu_removed`.
+
 ### Recovery
 
 The fork owns `homestacks_call_bridge_version` and three tables. The login opt-in
 in `homestacks_call_bridge_login` is revoked when the upstream login is deleted.
 `homestacks_call_bridge_wa` stores opaque recovery data as soon as an offer or
 outgoing handle is available. A connected adapter calls `EndStale` for rows from
-before attachment. Failed attempts are retried on reconnect. Rows older than four
+before attachment. Failed attempts are retried on reconnect, and every 30 s while
+connected. A terminate that fails when a call ends is retried the same way. Rows older than four
 hours or belonging to disabled logins are discarded. No adapter is attached to
 recover a disabled login.
 

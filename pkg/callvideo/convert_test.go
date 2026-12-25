@@ -152,7 +152,8 @@ func TestUprightPixels(t *testing.T) {
 				}
 				var au []byte
 				select {
-				case au = <-e.pictures:
+				case p := <-e.pictures:
+					au = p.au
 				case <-time.After(5 * time.Second):
 					t.Fatal("picture held back", profile, i)
 				}

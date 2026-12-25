@@ -233,6 +233,7 @@ func newRig(t *testing.T) *rig {
 	r.c.t = timings{
 		leaveRestart: 50 * time.Millisecond, ringPoll: 20 * time.Millisecond, callPoll: 20 * time.Millisecond, minPoll: time.Millisecond,
 		mediaGrace: 300 * time.Millisecond, memberGrace: 200 * time.Millisecond, sfuResume: 200 * time.Millisecond, sfuGiveUp: time.Second,
+		sfuLateJoin: time.Second,
 	}
 	r.c.connect = func(_, _ context.Context, _ zerolog.Logger, _ sfuToken, _ *receiver, wake func()) (mediaConn, error) {
 		r.mu.Lock()

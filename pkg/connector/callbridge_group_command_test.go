@@ -51,6 +51,16 @@ func TestGroupCallCommand(t *testing.T) {
 	owner, wa := load("@owner:test", ownLogin)
 	_, otherWA := load("@other:test", otherLogin)
 	server := &groupServer{}
+	owner.ManagementRoom = "!management:test"
+	for _, handle := range []func(*commands.Event){fnCallReply, fnCallBridge} {
+		for _, room := range []id.RoomID{"!shared:test", owner.ManagementRoom} {
+			server.messages = nil
+			handle(&commands.Event{Bot: &fakeMatrixUser{mxid: "@bot:test", server: server}, Bridge: br, User: owner, OrigRoomID: room, RoomID: owner.ManagementRoom, Args: []string{"show"}, Ctx: ctx})
+			if len(server.messages) != 1 || strings.Contains(server.messages[0], string(ownLogin)) != (room == owner.ManagementRoom) {
+				t.Fatalf("unexpected login disclosure in %s", room)
+			}
+		}
+	}
 	portal := func(jid types.JID) *bridgev2.Portal {
 		return &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: waid.MakePortalID(jid)}}}
 	}
@@ -118,10 +128,10 @@ func TestGroupCallCommand(t *testing.T) {
 	call(family, "", "`!wa group-call`")
 	call(family, "video", "`!wa group-call`")
 	call(dm, "video", "Video calling is disabled")
-	call(dm, "", "Call bridge for +"+string(ownLogin)+" is off")
+	call(dm, "", "Call bridge for your login is off")
 	call(dm, "link", "not logged into WhatsApp")
 	wc.Config.CallBridge.Video = true
-	call(dm, "VIDEO", "Call bridge for +"+string(ownLogin)+" is off")
+	call(dm, "VIDEO", "Call bridge for your login is off")
 	wc.Config.CallBridge.Video = false
 	dm.Receiver = otherLogin
 	call(dm, "", "not logged into WhatsApp")
@@ -191,6 +201,6 @@ func TestGroupCallCommand(t *testing.T) {
 	wc.Config.CallBridge.GroupCalls.Enabled = true
 	load("@owner:test", "15550000003")
 	check("show", "several WhatsApp logins")
-	check(string(ownLogin)+" show", "+"+string(ownLogin)+": on")
+	check(string(ownLogin)+" show", "your login: on")
 	check(string(ownLogin), "ring all 6")
 }

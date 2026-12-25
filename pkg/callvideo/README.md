@@ -55,10 +55,14 @@ dependent frames and request a keyframe. VP8 dimensions are bounded by
 filter and encoder per conversion process with nice +10. When the encoder is
 behind, including while FFmpeg starts, pictures are dropped before it up to the
 next input keyframe. Its output keeps a complete reference chain, so it isn't
-restarted. Input keyframes force output keyframes. A watchdog kills the process
+restarted. `Upright` counts a WhatsApp picture as out of FFmpeg once it, or a
+later one by its FLV timestamp, comes out, so pictures FFmpeg drops as
+undecodable don't look like a stall. Input keyframes force output keyframes. A watchdog kills the process
 after 3 s for the first picture and 1 s for later ones. Failures are retried
 with a growing delay, and six without a healthy stretch between them stop the
-outgoing camera until it's toggled. The process-wide limit defaults to four
+outgoing camera until it's toggled. If LiveKit refuses to publish the
+converted WhatsApp camera, `Upright` is stopped, releasing its encoder, and
+publishing is retried on a keyframe with a delay from 1 s to 30 s. The process-wide limit defaults to four
 encoders, enough for two calls. Failure or exhaustion leaves audio and
 WhatsApp-to-Matrix video available.
 
