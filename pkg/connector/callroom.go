@@ -149,7 +149,7 @@ type callRoomRecord struct {
 	RoomID    id.RoomID
 	LoginID   string
 	UserMXID  id.UserID
-	CallerKey string // empty for `!wa call` rooms
+	CallerKey string // empty for `!wa call link` rooms
 	ExpiresAt time.Time
 }
 

@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -32,17 +33,18 @@ import (
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
 )
 
-// cmdCall is the outgoing half of the call feature: WhatsApp contacts cannot
-// join a call in the (encrypted, bridged) portal room, so instead of starting
-// one there the user runs `!wa call` and the bridge texts the chat a link to a
-// fresh call room -- the same kind of room callroom.go makes for incoming
-// calls. When the contact opens the link, Element Call rings the user.
+// cmdCall calls the contact of a WhatsApp DM through the call bridge. With
+// `link` it instead texts the chat a link to a fresh call room -- the same kind
+// of room callroom.go makes for incoming calls -- which also works in groups
+// and without the call bridge. When the contact opens the link, Element Call
+// rings the user.
 var cmdCall = &commands.FullHandler{
 	Func: fnCall,
 	Name: "call",
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionGeneral,
-		Description: "Start a Matrix call and send this WhatsApp chat an invite link to it.",
+		Description: "Call the contact in this WhatsApp DM, or send this chat a link to a Matrix call.",
+		Args:        "[video|link]",
 	},
 	RequiresPortal: true,
 	RequiresLogin:  true,
@@ -61,7 +63,40 @@ func callInviteChatSupported(chat types.JID) bool {
 	}
 }
 
+const callUsage = "Usage: `$cmdprefix call` to call the contact in this DM, `$cmdprefix call video` to start with video, or `$cmdprefix call link` to send a link to a Matrix call."
+
 func fnCall(ce *commands.Event) {
+	mode := ""
+	switch {
+	case len(ce.Args) == 1:
+		mode = strings.ToLower(ce.Args[0])
+	case len(ce.Args) > 1:
+		ce.Reply(callUsage)
+		return
+	}
+	if mode != "" && mode != "video" && mode != "link" {
+		ce.Reply(callUsage)
+		return
+	}
+	if chat, err := waid.ParsePortalID(ce.Portal.ID); mode != "link" && err == nil && chat.Server == types.GroupServer {
+		ce.Reply("To call everyone in this group, use `$cmdprefix group-call`. To send a link instead, use `$cmdprefix call link`.")
+		return
+	}
+	if mode != "link" {
+		// A DM belongs to one login, which needn't be connected yet to explain
+		// what's missing.
+		login := ce.Bridge.GetCachedUserLoginByID(ce.Portal.Receiver)
+		wa, ok := (*WhatsAppClient)(nil), false
+		if login != nil && login.User == ce.User {
+			wa, ok = login.Client.(*WhatsAppClient)
+		}
+		if !ok {
+			ce.Reply("You're not logged into WhatsApp in this chat.")
+			return
+		}
+		wa.dialContact(ce, mode == "video")
+		return
+	}
 	login, _, err := ce.Portal.FindPreferredLogin(ce.Ctx, ce.User, false)
 	if err != nil || login == nil {
 		ce.Reply("You're not logged into WhatsApp in this chat.")

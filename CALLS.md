@@ -29,7 +29,7 @@ WhatsApp ⇄ pkg/wacall ⇄ callmedia.Leg ⇄ pkg/connector/callbridge*.go ⇄ c
   client and its calls must behave exactly as before.
 - **Incoming:** ring Matrix first; answer WhatsApp only once the user has joined with working media.
   If Matrix cannot be rung, fall back to the existing call auto-reply for that login.
-- **Outgoing:** `!wa call-bridge call` in a DM portal rings the user on Matrix first, then places the
+- **Outgoing:** `!wa call` in a DM portal rings the user on Matrix first, then places the
   WhatsApp call once they have joined.
 - **Either side ending ends both.** No path may leave a WhatsApp call or a Matrix membership open,
   including a bridge restart.
@@ -61,8 +61,9 @@ Use `!wa call-bridge [login ID] on|off|show` in the bot DM or a portal. The opti
 login ID accepts a leading plus. Without it the portal receiver or sole login wins.
 An ambiguous command lists the logins and their status. On attaches immediately to
 a running client or on its next connection. Off cancels the call and detaches the
-adapter. In a WhatsApp DM, `!wa call-bridge call` dials through that DM's login only.
-The older `!wa call` still sends an invite link.
+adapter. In a WhatsApp DM, `!wa call` (or `!wa call-bridge call`) dials through that
+DM's login only, and `!wa call video` starts with video. `!wa call link` sends an
+invite link instead, as `!wa call` did before December 2026.
 
 The call worker reserves one slot per login. Each side gets its own ring timeout,
 including setup. There is no limit on connected duration. The first successful
@@ -80,7 +81,7 @@ both network IDs.
 ### Experimental 1:1 video
 
 With `call_bridge.video: true`, opted-in logins can answer video calls and
-use `!wa call-bridge video` in a DM. Both directions use the same temporary
+use `!wa call video` in a DM. Both directions use the same temporary
 room and `m.direct` setup and cleanup as audio. An audio call can gain a
 camera later. An incoming upgrade accepts the peer's camera. Sending
 requires a camera track from the Matrix user. Screen shares are ignored.
@@ -160,8 +161,10 @@ In the group's portal:
 |---|---|
 | `!wa group-call ring on` / `ring off` | Whether incoming calls in this group ring in Matrix, for one login. Off by default. |
 | `!wa group-call show` | The setting, and who is connected during a call. Contact names only. |
-| `!wa group-call start` | Ring yourself in Matrix, then everyone in the group once you have joined. |
-| `!wa group-call start <number>` | The same for more people than `confirm_above` (0 means always). The number must match the group's current size. |
+| `!wa group-call` | Ring yourself in Matrix, then everyone in the group once you have joined. |
+| `!wa group-call <number>` | The same for more people than `confirm_above` (0 means always). The number must match the group's current size. |
+
+`start`, as in `!wa group-call start`, still works. `!wa call` in a group points here.
 
 A login ID can come first, as in `!wa group-call 15550000001 show`. Only the login's
 owner can use it. A call needs 2 to 31 other people, fixed when the command is given.

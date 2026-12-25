@@ -14,14 +14,14 @@ import (
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
 )
 
-const groupCallUsage = "Usage, in a WhatsApp group: `$cmdprefix group-call [login ID] <ring on|ring off|show|start>`"
+const groupCallUsage = "Usage, in a WhatsApp group: `$cmdprefix group-call [login ID] [ring on|ring off|show]`. Without a setting, it calls everyone in the group."
 
 var cmdGroupCall = &commands.FullHandler{
 	Func: fnGroupCall, Name: "group-call", RequiresLogin: true, RequiresPortal: true,
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionGeneral,
-		Description: "Ring here for calls in this WhatsApp group, or call everyone in it.",
-		Args:        "[_login ID_] <ring on|ring off|show|start>",
+		Description: "Call everyone in this WhatsApp group, or choose whether its calls ring here.",
+		Args:        "[_login ID_] [ring on|ring off|show]",
 	},
 }
 
@@ -64,7 +64,7 @@ func checkGroupStart(people, confirmAbove int, args []string) string {
 	case len(args) == 1 && args[0] == strconv.Itoa(people):
 		return ""
 	default:
-		return fmt.Sprintf("This will ring all %d other people in the group. To go ahead: `$cmdprefix group-call start %d`", people, people)
+		return fmt.Sprintf("This will ring all %d other people in the group. To go ahead: `$cmdprefix group-call %d`", people, people)
 	}
 }
 
@@ -79,22 +79,29 @@ func groupCallAccount(ce *commands.Event, login *bridgev2.UserLogin) string {
 
 func fnGroupCall(ce *commands.Event) {
 	args := ce.Args
-	if len(args) == 0 {
-		ce.Reply(groupCallUsage)
-		return
-	}
 	group, err := waid.ParsePortalID(ce.Portal.ID)
 	if err != nil || group.User == "" || group.Server != types.GroupServer {
 		ce.Reply("Use this command in a WhatsApp group.")
 		return
 	}
-	loginID, used, err := selectCallReplyLogin(ce.User.GetUserLoginIDs(), args[0], ce.Portal.Receiver)
+	first := ""
+	if len(args) > 0 {
+		first = args[0]
+	}
+	loginID, used, err := selectCallReplyLogin(ce.User.GetUserLoginIDs(), first, ce.Portal.Receiver)
 	if err != nil {
-		ce.Reply("You have several WhatsApp logins. Name the one to use, for example `$cmdprefix group-call <login ID> show`.")
+		ce.Reply("You have several WhatsApp logins. Name the one to use, for example `$cmdprefix group-call <login ID>`.")
 		return
 	}
 	if used {
 		args = args[1:]
+	}
+	// Without a setting, call the group. "start" is the older spelling.
+	if len(args) > 0 && strings.EqualFold(args[0], "start") {
+		args = args[1:]
+	}
+	if len(args) == 0 || len(args) == 1 && isNumber(args[0]) {
+		args = append([]string{"start"}, args...)
 	}
 	login := ce.Bridge.GetCachedUserLoginByID(loginID)
 	if login == nil || login.User != ce.User {
@@ -153,6 +160,11 @@ func fnGroupCall(ce *commands.Event) {
 	default:
 		ce.Reply(groupCallUsage)
 	}
+}
+
+func isNumber(s string) bool {
+	_, err := strconv.Atoi(s)
+	return err == nil
 }
 
 // A variable so that tests can stand in for WhatsApp.

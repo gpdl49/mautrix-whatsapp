@@ -51,7 +51,7 @@ type CallAutoReplyConfig struct {
 	// RoomTTL is how long a call room is kept before the bridge and the user
 	// leave it. Zero keeps rooms forever.
 	RoomTTL time.Duration `yaml:"room_ttl"`
-	// InviteMessage is what `!wa call` texts the chat, with the same
+	// InviteMessage is what `!wa call link` texts the chat, with the same
 	// placeholders as Message. Phone and CallType are empty for groups.
 	InviteMessage string `yaml:"invite_message"`
 

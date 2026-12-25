@@ -85,6 +85,34 @@ var cmdCallBridge = &commands.FullHandler{
 	},
 }
 
+// dialContact rings the user in Matrix, then calls the contact of this DM.
+func (wa *WhatsAppClient) dialContact(ce *commands.Event, video bool) {
+	if video && !wa.Main.Config.CallBridge.Video {
+		ce.Reply("Video calling is disabled.")
+		return
+	}
+	if ce.Portal.RoomType != database.RoomTypeDM {
+		ce.Reply("Use this command in a WhatsApp DM.")
+		return
+	}
+	peer, err := waid.ParsePortalID(ce.Portal.ID)
+	if err != nil || peer.User == "" || (peer.Server != types.DefaultUserServer && peer.Server != types.HiddenUserServer) {
+		ce.Reply("This chat does not support calls.")
+		return
+	}
+	r := wa.calls.active.Load()
+	if r == nil || !r.loggedIn() {
+		ce.Reply("Call bridge for %s is %s. Turn it on with `$cmdprefix call-bridge on`, or send an invite link with `$cmdprefix call link`.",
+			callReplyAccount(wa.UserLogin), wa.callStatus(ce))
+		return
+	}
+	if !r.startDirect(peer.ToNonAD().String(), nil, video) {
+		ce.Reply("This login is busy or disconnected.")
+		return
+	}
+	ce.Reply("Join the Matrix call to dial the WhatsApp contact.")
+}
+
 func (wa *WhatsAppClient) callStatus(ce *commands.Event) string {
 	on, err := wa.Main.callDB.optedIn(ce.Ctx, wa.UserLogin.ID)
 	switch {
@@ -157,29 +185,11 @@ func fnCallBridge(ce *commands.Event) {
 	case "show":
 		ce.Reply("Call bridge for %s is %s.", callReplyAccount(login), wa.callStatus(ce))
 	case "call", "video":
-		if sub == "video" && !wa.Main.Config.CallBridge.Video {
-			ce.Reply("Video calling is disabled.")
-			return
-		}
-		if ce.Portal == nil || ce.Portal.RoomType != database.RoomTypeDM || receiver != loginID {
+		if ce.Portal == nil || receiver != loginID {
 			ce.Reply("Use this command in a WhatsApp DM owned by that login.")
 			return
 		}
-		peer, err := waid.ParsePortalID(ce.Portal.ID)
-		if err != nil || peer.User == "" || (peer.Server != types.DefaultUserServer && peer.Server != types.HiddenUserServer) {
-			ce.Reply("This chat does not support voice calls.")
-			return
-		}
-		r := wa.calls.active.Load()
-		if r == nil || !r.loggedIn() {
-			ce.Reply("Call bridge must be active and connected for this login.")
-			return
-		}
-		if !r.startDirect(peer.ToNonAD().String(), nil, sub == "video") {
-			ce.Reply("This login is busy or disconnected.")
-			return
-		}
-		ce.Reply("Join the Matrix call to dial the WhatsApp contact.")
+		wa.dialContact(ce, sub == "video")
 	default:
 		ce.Reply("Usage: `$cmdprefix call-bridge [login ID] <on|off|show|call|video>`")
 	}
