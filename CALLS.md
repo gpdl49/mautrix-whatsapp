@@ -59,7 +59,8 @@ adapter leaves the existing WhatsApp offer handling in place.
 
 Use `!wa call-bridge [login ID] on|off|show` in the bot DM or a portal. The optional
 login ID accepts a leading plus. Without it the portal receiver or sole login wins.
-An ambiguous command lists the logins and their status. On attaches immediately to
+An ambiguous command lists the logins and their status. Once a login is selected,
+call commands use “your login” outside the bot DM to keep its number private. On attaches immediately to
 a running client or on its next connection. Off cancels the call and detaches the
 adapter. In a WhatsApp DM, `!wa call` (or `!wa call-bridge call`) dials through that
 DM's login only, and `!wa call video` starts with video. `!wa call link` sends an
@@ -116,6 +117,16 @@ private rooms via [its encryption default](https://element-hq.github.io/synapse/
 The connector checks actual state before ringing and fails closed on encryption,
 unexpected members, missing joins or a non-invite join rule. Encrypted rooms
 produce an error log and follow the incoming fallback path.
+
+### Call links
+
+The [auto-reply and invite links](HOMESTACKS.md#call-links) use public, federating,
+unencrypted rooms. Redials during cooldown reuse a link only with at least ten
+minutes remaining. At expiry the bot checks both RTC membership event types
+and extends the deadline ten minutes while a call is live. It retries failed
+cleanup on the same interval as private room cleanup. Auto-reply notices report
+decline and text outcomes separately. Bridge fallback leaves the decline outcome
+unspecified because the call worker handles it separately.
 
 ### Recovery
 

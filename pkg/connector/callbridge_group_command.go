@@ -8,7 +8,6 @@ import (
 
 	mc "github.com/purpshell/meowcaller"
 	"go.mau.fi/whatsmeow/types"
-	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
@@ -68,15 +67,6 @@ func checkGroupStart(people, confirmAbove int, args []string) string {
 	}
 }
 
-// groupCallAccount names the login by number only if there is a choice. Others
-// may read the room the command was given in.
-func groupCallAccount(ce *commands.Event, login *bridgev2.UserLogin) string {
-	if len(ce.User.GetUserLoginIDs()) < 2 {
-		return "your login"
-	}
-	return callReplyAccount(login)
-}
-
 func fnGroupCall(ce *commands.Event) {
 	args := ce.Args
 	group, err := waid.ParsePortalID(ce.Portal.ID)
@@ -123,7 +113,7 @@ func fnGroupCall(ce *commands.Event) {
 			ce.Reply("Could not save the change.")
 			return
 		}
-		ce.Reply("Calls in this group no longer ring in Matrix for %s.", groupCallAccount(ce, login))
+		ce.Reply("Calls in this group no longer ring in Matrix for %s.", callCommandAccount(ce, login))
 	case cmd == "ring on":
 		if _, problem := groupMembers(ce.Ctx, wa, group); problem != "" {
 			ce.Reply(problem)
@@ -134,7 +124,7 @@ func fnGroupCall(ce *commands.Event) {
 			return
 		}
 		ce.Reply("Calls in this group will ring in Matrix for %s, if WhatsApp invites this linked device. Not answering never declines the call for the others.%s",
-			groupCallAccount(ce, login), wa.groupCallCaveat(ce))
+			callCommandAccount(ce, login), wa.groupCallCaveat(ce))
 	case cmd == "show":
 		ce.Reply("%s", wa.groupCallStatus(ce, group))
 	case cmd == "start" || strings.HasPrefix(cmd, "start "):
@@ -212,7 +202,7 @@ func (wa *WhatsAppClient) groupCallStatus(ce *commands.Event, group types.JID) s
 	if err != nil {
 		return "Could not read the settings."
 	}
-	status := fmt.Sprintf("Calls in this group ring in Matrix for %s: %s.%s", groupCallAccount(ce, wa.UserLogin), onOff(wanted[group]), wa.groupCallCaveat(ce))
+	status := fmt.Sprintf("Calls in this group ring in Matrix for %s: %s.%s", callCommandAccount(ce, wa.UserLogin), onOff(wanted[group]), wa.groupCallCaveat(ce))
 	r := wa.calls.active.Load()
 	if r == nil {
 		return status
