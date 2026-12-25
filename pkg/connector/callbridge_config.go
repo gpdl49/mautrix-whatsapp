@@ -103,7 +103,7 @@ func (wa *WhatsAppClient) dialContact(ce *commands.Event, video bool) {
 	r := wa.calls.active.Load()
 	if r == nil || !r.loggedIn() {
 		ce.Reply("Call bridge for %s is %s. Turn it on with `$cmdprefix call-bridge on`, or send an invite link with `$cmdprefix call link`.",
-			callReplyAccount(wa.UserLogin), wa.callStatus(ce))
+			callCommandAccount(ce, wa.UserLogin), wa.callStatus(ce))
 		return
 	}
 	if !r.startDirect(peer.ToNonAD().String(), nil, video) {
@@ -183,7 +183,7 @@ func fnCallBridge(ce *commands.Event) {
 		}
 		fallthrough
 	case "show":
-		ce.Reply("Call bridge for %s is %s.", callReplyAccount(login), wa.callStatus(ce))
+		ce.Reply("Call bridge for %s is %s.", callCommandAccount(ce, login), wa.callStatus(ce))
 	case "call", "video":
 		if ce.Portal == nil || receiver != loginID {
 			ce.Reply("Use this command in a WhatsApp DM owned by that login.")

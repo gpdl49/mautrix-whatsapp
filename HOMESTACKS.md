@@ -28,13 +28,14 @@ true. `!wa group-call ring on` makes one group's calls ring for one login, and
 replying on all logins. An active voice bridge only uses this for 1:1 calls if
 Matrix cannot be rung. For a normal incoming 1:1 auto-reply the bridge:
 
-1. declines the call (`whatsmeow.Client.RejectCall`), so the caller hears "declined" instead of ringing out;
+1. tries to decline the call (`whatsmeow.Client.RejectCall`) and reports a failed decline in the notice,
 2. texts the caller a configurable message, rendered from a Go template with `{{.Name}}`, `{{.Phone}}`,
    `{{.CallType}}`, `{{.Account}}` (the user's own number that was called) and `{{.CallLink}}` — an Element Call link to a Matrix room created for this
    call (see **Call links** below);
 3. posts a notice, as the user, into the Matrix portal with the same link, so the user is effectively
    "rung" on Matrix and can click straight into the call.
 
+Overlapping calls from the same caller on one login wait for the previous send to finish.
 A caller only gets one text per `cooldown` (default 10m) no matter how often they retry; calls are still
 declined and still produce a Matrix notice. Group calls are ignored unless `include_group_calls` is set.
 The cooldown only starts once a text has actually been sent: a failed send leaves the caller free to be
@@ -44,9 +45,9 @@ texted on their next call, and the notice says the send failed rather than blami
 
 Element Call **never creates a room from a link**; it only joins a room whose ID is already in the
 URL fragment. So `{{.CallLink}}` is only useful if a real room exists behind it, and the bridge
-creates one per call: public, unencrypted, `history_visibility: joined`, discarded after `room_ttl`.
+creates a public, federating, unencrypted room with `history_visibility: joined` regardless of portal defaults.
 A caller retrying during the cooldown is not texted again, so they get no new room either: their notice
-carries the room (and link) they were last sent, as long as it has a couple of minutes left before its
+carries the room (and link) they were last sent, as long as it has at least ten minutes left before its
 `room_ttl` cleanup; otherwise one new room is made and reused for the rest of the cooldown. If the text
 could not be sent, the room nobody was given is deleted straight away.
 
@@ -54,8 +55,9 @@ could not be sent, the room nobody was given is deleted straight away.
 `room_ttl` cleanup, are kept in the bridge database in the fork's own tables (`homestacks_call_reply`,
 `homestacks_call_room`, versioned in `homestacks_callstate_version` so upstream's migrations never touch
 them). At startup the bridge reloads the cooldowns, cleans up rooms whose TTL passed while it was down, and
-reschedules the rest. A cleanup that fails because the homeserver could not be reached is retried at the
-next startup; one the homeserver refused (e.g. the bot already left) is dropped.
+reschedules the rest. At expiry, live RTC membership postpones cleanup by ten minutes at a time.
+Once idle, the bot removes members and invitations and leaves last. The bridge retries failed cleanup
+every `call_bridge.cleanup_retry_interval` and at startup. Only HTTP 403 and 404 are permanent.
 
 Rooms made before this was added (fork releases up to `v0.2609.0-hs.7`) were never recorded and are not
 swept. Find them by name and creator with the Synapse admin API and delete them by hand, e.g.
@@ -103,6 +105,11 @@ Users tweak it per login from the bot DM:
 !wa call-reply on | off
 !wa call-reply reset
 ```
+
+User messages accept up to 2,000 bytes of text, the five placeholders above and
+`{{if .CallLink}}…{{end}}` with any of those fields. The bridge validates them when set and again
+before sending. Invalid stored messages and renders exceeding 4,096 bytes fall back to the bridge
+default with an info log that omits the message. Configured templates retain full Go template syntax.
 
 `on`/`off` is stored on the login and overrides the bridge-wide `enabled`, in either direction, so one
 number can auto-reply while another rings through untouched. `clear` drops the login's message,
@@ -249,8 +256,8 @@ git tag vX.Y.Z-hs.1 && git push origin vX.Y.Z-hs.1   # publish.yml builds the im
 ```
 
 If upstream changed something a feature relies on (`handleWAMessage`, `HandleMatrixMessage`'s named `retErr`, `MessageInfoWrapper.GetPortalKey`, `events.Message.UnwrapRaw`, `QueueMatrixEvent`, `matrix.ASIntent`, `RejectCall`, `BasicCallMeta`, `QueueRemoteEvent`,
-`commands.FullHandler`, `configupgrade`, `MatrixAPI.CreateRoom`/`EnsureJoined`/`DeleteRoom`,
-`User.DoublePuppet`, `Bridge.GetExistingUserByMXID`, `dbutil` upgrade tables), the build or `go vet` step will say so; fix it in the `callreply*`/`callroom.go`
+`commands.FullHandler`, `configupgrade`, `EnsureJoined`, `Client.CreateRoom`/`State`/`LeaveRoom`,
+`User.DoublePuppet`, `dbutil` upgrade tables), the build or `go vet` step will say so; fix it in the `callreply*`/`callroom.go`
 files rather than in upstream code.
 
 ## Building locally

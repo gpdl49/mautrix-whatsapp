@@ -125,7 +125,7 @@ func fnCallReply(ce *commands.Event) {
 		}
 		ce.ReplyAdvanced(fmt.Sprintf(
 			"Call auto-reply for <code>%s</code> is <b>%s</b> (%s). Message (%s):<br><i>%s</i><br>Call link base: <code>%s</code>",
-			html.EscapeString(callReplyAccount(login)), state, enabledSource, source, html.EscapeString(message), html.EscapeString(link),
+			html.EscapeString(callCommandAccount(ce, login)), state, enabledSource, source, html.EscapeString(message), html.EscapeString(link),
 		), false, true)
 	case "set":
 		text := strings.TrimSpace(strings.TrimPrefix(ce.RawArgs, ce.Args[0]))
@@ -142,7 +142,7 @@ func fnCallReply(ce *commands.Event) {
 		}
 		meta.CallAutoReply.Message = text
 		if err := login.Save(ce.Ctx); err != nil {
-			ce.Reply("Failed to save settings: %v", err)
+			ce.Reply("Failed to save settings.")
 			return
 		}
 		ce.React("✅")
@@ -154,27 +154,27 @@ func fnCallReply(ce *commands.Event) {
 			}
 		}
 		if err := login.Save(ce.Ctx); err != nil {
-			ce.Reply("Failed to save settings: %v", err)
+			ce.Reply("Failed to save settings.")
 			return
 		}
-		ce.Reply("Reset the call auto-reply message for %s to the bridge default.", callReplyAccount(login))
+		ce.Reply("Reset the call auto-reply message for %s to the bridge default.", callCommandAccount(ce, login))
 	case "on", "off":
 		if meta.CallAutoReply == nil {
 			meta.CallAutoReply = &waid.CallAutoReplySettings{}
 		}
 		meta.CallAutoReply.Enabled = ptr.Ptr(sub == "on")
 		if err := login.Save(ce.Ctx); err != nil {
-			ce.Reply("Failed to save settings: %v", err)
+			ce.Reply("Failed to save settings.")
 			return
 		}
-		ce.Reply("Call auto-reply is now %s for %s.", sub, callReplyAccount(login))
+		ce.Reply("Call auto-reply is now %s for %s.", sub, callCommandAccount(ce, login))
 	case "reset":
 		meta.CallAutoReply = nil
 		if err := login.Save(ce.Ctx); err != nil {
-			ce.Reply("Failed to save settings: %v", err)
+			ce.Reply("Failed to save settings.")
 			return
 		}
-		ce.Reply("Call auto-reply for %s now follows the bridge default (%s).", callReplyAccount(login), onOff(wa.Main.Config.CallAutoReply.Enabled))
+		ce.Reply("Call auto-reply for %s now follows the bridge default (%s).", callCommandAccount(ce, login), onOff(wa.Main.Config.CallAutoReply.Enabled))
 	default:
 		ce.Reply(callReplyUsage)
 	}
@@ -219,4 +219,13 @@ func callReplyStatusList(ce *commands.Event) string {
 		fmt.Fprintf(&buf, "* `%s` (%s): auto-reply %s, %s\n", loginID, login.RemoteName, onOff(enabled), source)
 	}
 	return buf.String()
+}
+
+// Replies go to OrigRoomID, even when a command targets another room.
+// Ambiguous commands list the choices separately.
+func callCommandAccount(ce *commands.Event, login *bridgev2.UserLogin) string {
+	if ce.OrigRoomID != "" && ce.OrigRoomID == ce.User.ManagementRoom {
+		return callReplyAccount(login)
+	}
+	return "your login"
 }

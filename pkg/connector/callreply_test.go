@@ -164,7 +164,7 @@ func TestCallReplyTrackerReusesRoomDuringCooldown(t *testing.T) {
 	if !ok || roomID != room.RoomID || link != room.Link {
 		t.Errorf("retry during the cooldown should reuse the room, got %q %q %v", roomID, link, ok)
 	}
-	if _, _, ok = tr.reusableRoom(now.Add(time.Hour-callRoomReuseMargin/2), caller); ok {
+	if _, _, ok = tr.reusableRoom(now.Add(time.Hour-9*time.Minute), caller); ok {
 		t.Error("a room about to be cleaned up must not be handed out again")
 	}
 
