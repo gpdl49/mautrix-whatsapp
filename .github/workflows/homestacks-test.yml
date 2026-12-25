@@ -1,0 +1,33 @@
+# homestacks: upstream's go.yml only lints. Run our tests, including the
+# vendored calling library (its own module) and the FFmpeg video tests, on
+# GitHub's amd64 runners.
+name: homestacks-test
+
+on:
+  push:
+    branches: [homestacks, "fix/**", "feat/**", "ci/**"]
+  pull_request:
+
+env:
+  GOTOOLCHAIN: local
+  GOEXPERIMENT: jsonv2
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: Install libolm and FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libolm-dev ffmpeg
+      - name: Test
+        run: go test -race -tags goolm ./...
+      - name: Test meowcaller
+        working-directory: third_party/meowcaller
+        run: go vet -tags goolm ./... && go test -race -tags goolm ./...
