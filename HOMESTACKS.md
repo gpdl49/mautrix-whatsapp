@@ -154,6 +154,8 @@ unmodified `Dockerfile` by `.github/workflows/publish.yml`.
 - `.github/workflows/publish.yml` — builds and pushes the image for a `v*-hs.*` tag (on tag push, on
   dispatch, or called by the sync workflow).
 - `.github/workflows/go.yml` — upstream's lint workflow, kept as is.
+- `.github/workflows/homestacks-test.yml` — runs all tests with the race detector, including
+  `third_party/meowcaller` and the FFmpeg video tests, on amd64. `go.yml` only lints.
 
 ## Where the fork touches upstream code
 
