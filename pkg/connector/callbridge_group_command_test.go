@@ -93,8 +93,39 @@ func TestGroupCallCommand(t *testing.T) {
 		return groups[familyGroup]
 	}
 
-	check("", "Usage")
+	check("", "must be active")
 	check("bogus", "Usage")
+	check("ring", "Usage")
+
+	// !wa call: DMs dial, groups point to group-call, link is the old invite.
+	dm := portal(types.NewJID("15550000009", types.DefaultUserServer))
+	dm.RoomType, dm.Receiver = database.RoomTypeDM, ownLogin
+	dm.Bridge, family.Bridge = br, br
+	call := func(portal *bridgev2.Portal, line, want string) {
+		t.Helper()
+		log := zerolog.Nop()
+		server.messages = nil
+		fnCall(&commands.Event{
+			Bot: &fakeMatrixUser{mxid: "@bot:test", server: server}, Bridge: br, Portal: portal, User: owner,
+			OrigRoomID: "!r", Args: strings.Fields(line), Ctx: ctx, Log: &log,
+		})
+		if len(server.messages) != 1 || !strings.Contains(server.messages[0], want) {
+			t.Fatalf("call %q: %v", line, server.messages)
+		}
+	}
+	call(dm, "bogus", "Usage")
+	call(dm, "video now", "Usage")
+	call(family, "", "`!wa group-call`")
+	call(family, "video", "`!wa group-call`")
+	call(dm, "video", "Video calling is disabled")
+	call(dm, "", "Call bridge for +"+string(ownLogin)+" is off")
+	call(dm, "link", "not logged into WhatsApp")
+	wc.Config.CallBridge.Video = true
+	call(dm, "VIDEO", "Call bridge for +"+string(ownLogin)+" is off")
+	wc.Config.CallBridge.Video = false
+	dm.Receiver = otherLogin
+	call(dm, "", "not logged into WhatsApp")
+	dm.Receiver = ownLogin
 	contact := types.NewJID("15550000009", types.DefaultUserServer)
 	if got := in(portal(contact), "ring on"); !strings.Contains(got, "in a WhatsApp group") {
 		t.Fatal(got)
@@ -134,12 +165,14 @@ func TestGroupCallCommand(t *testing.T) {
 		t.Fatal("running bridge did not pick it up")
 	}
 	people = 6
-	check("start", "`!wa group-call start 6`")
+	check("", "`!wa group-call 6`")
+	check("start", "`!wa group-call 6`")
+	check("5", "ring all 6")
 	check("start 5", "ring all 6")
 	if len(f.rings) != 0 {
 		t.Fatal("rang without confirmation")
 	}
-	check("start 6", "ring the 6 other people")
+	check("6", "ring the 6 other people")
 	receiveCall(t, f.rings)
 	check("start 6", "busy")
 	close(f.matrix.answer)
@@ -152,11 +185,12 @@ func TestGroupCallCommand(t *testing.T) {
 	f.checkFinished(t)
 
 	wc.Config.CallBridge.GroupCalls.Enabled = false
-	check("start", "disabled by the administrator")
+	check("", "disabled by the administrator")
 
 	// With two logins it must be told which one.
 	wc.Config.CallBridge.GroupCalls.Enabled = true
 	load("@owner:test", "15550000003")
 	check("show", "several WhatsApp logins")
 	check(string(ownLogin)+" show", "+"+string(ownLogin)+": on")
+	check(string(ownLogin), "ring all 6")
 }

@@ -10,19 +10,19 @@ upstream merge conflicts.
 **Bridged voice calls.** See [CALLS.md](CALLS.md) for the media adapters and
 connector. `call_bridge.enabled` defaults to false. True only permits opt-in via
 `!wa call-bridge [login ID] on`. False disables even opted-in logins. Use
-`off` or `show` to disable or inspect one login, and `!wa call-bridge call` in
+`off` or `show` to disable or inspect one login, and `!wa call` in
 a WhatsApp DM to ring Matrix before dialing. Each login gets its own call slot.
 Calls use temporary, non-federated, unencrypted private rooms and require double
 puppeting. `ring_timeout` defaults to 45s per side and `cleanup_retry_interval`
 to 10m for failed room removals. Live calls have no duration limit. The optional
 `authoriser_url` overrides MatrixRTC discovery.
 Experimental 1:1 video also requires `call_bridge.video: true` (default false).
-Use `!wa call-bridge video` in a DM to start with video. Review the
+Use `!wa call video` in a DM to start with video. Review the
 [conversion and isolation limits](pkg/callvideo/README.md) before enabling it.
 
 **Group calls.** An add-on to the above, off unless `call_bridge.group_calls.enabled` is
 true. `!wa group-call ring on` makes one group's calls ring for one login, and
-`!wa group-call start` calls everyone in it. See [Group calls](CALLS.md#group-calls).
+`!wa group-call` calls everyone in it. See [Group calls](CALLS.md#group-calls).
 
 **Call auto-reply.** With `call_auto_reply.enabled: true` the bridge defaults to
 replying on all logins. An active voice bridge only uses this for 1:1 calls if
@@ -116,7 +116,7 @@ login's chats. With a single login nothing changes. Without either it refuses an
 with its current on/off rather than guess.
 
 **Outgoing call links.** WhatsApp contacts cannot join a call started in the (encrypted, bridged) portal
-room, so instead of pressing call there, run `!wa call` in the chat's room. The bridge makes a call
+room, so instead of pressing call there, run `!wa call link` in the chat's room. The bridge makes a call
 room exactly as for an incoming call, texts the chat `invite_message` (same placeholders; `{{.Name}}` is
 the chat's name) from the login that owns the chat, and shows that text in the room as your own
 message. When the contact opens the link Element Call rings you, as with incoming calls. Works in DMs
@@ -180,7 +180,7 @@ New files:
 | `pkg/connector/callstate.go` | fork-owned DB tables (own version table) for cooldowns and pending call rooms; startup load and sweep |
 | `pkg/connector/callreply_config.go` | `CallAutoReplyConfig`, template parsing/validation, config upgrader |
 | `pkg/connector/callreply_command.go` | `!wa call-reply`, per-login selection and on/off resolution |
-| `pkg/connector/callinvite.go` | `!wa call`: call room + WhatsApp invite text, mirrored into the portal |
+| `pkg/connector/callinvite.go` | `!wa call`: dial a DM through the call bridge, or with `link` a call room + WhatsApp invite text, mirrored into the portal |
 | `pkg/connector/callreply_test.go` | unit tests for the pure parts, the tracker/cooldown logic, and a SQLite round trip of `callstate.go` |
 | `pkg/waid/callreply.go` | per-login settings stored in login metadata |
 
